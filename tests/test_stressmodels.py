@@ -13,6 +13,7 @@ from pastas.stressmodels import (
     RechargeModel,
     StepModel,
     StressModel,
+    TarsoModel,
     WellModel,
 )
 
@@ -576,3 +577,303 @@ class TestChangeModel:
         assert sim.name == "change_sim"
 
         # The simulation should include weighted contributions from both rfuncs
+
+
+class TestTarsoModel:
+    """Test TarsoModel with model constant and other stressmodels."""
+
+    def test_init_uses_constant_no_d0(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """TarsoModel should omit d0 and use the model's constant_d instead."""
+        ml = ps.Model(head)
+        tm = TarsoModel(ml, prec, evap, name="tarso")
+
+        expected_tm_params = [
+            "tarso_A0",
+            "tarso_a0",
+            "tarso_A1",
+            "tarso_a1",
+            "tarso_d1",
+            "tarso_f",
+        ]
+        assert list(tm.parameters.index) == expected_tm_params
+        assert "tarso_d0" not in ml.parameters.index
+        assert "constant_d" in ml.parameters.index
+        assert ml.constant is not None
+
+    def test_warning_without_constant_and_del_constant(
+        self,
+        head: pd.Series,
+        prec: pd.Series,
+        evap: pd.Series,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Missing constant or deleting constant should log a warning."""
+        with caplog.at_level("WARNING"):
+            ml_no_const = ps.Model(head, constant=False)
+            TarsoModel(ml_no_const, prec, evap, name="tarso")
+        assert any("constant" in rec.message for rec in caplog.records)
+        # Should still simulate with d0 = 0.0
+        sim = ml_no_const.simulate()
+        assert not sim.isna().any()
+
+        caplog.clear()
+        ml_const = ps.Model(head, constant=True)
+        TarsoModel(ml_const, prec, evap, name="tarso")
+        with caplog.at_level("WARNING"):
+            ml_const.del_constant()
+        assert any("constant" in rec.message for rec in caplog.records)
+
+    def test_multiple_tarsomodels_raises_value_error(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """Adding a second TarsoModel raises ValueError without corrupting the model."""
+        ml = ps.Model(head)
+        TarsoModel(ml, prec, evap, name="tarso1")
+
+        with pytest.raises(ValueError, match="Only one TarsoModel"):
+            TarsoModel(ml, prec, evap, name="tarso2")
+
+        assert list(ml.stressmodels.keys()) == ["tarso1"]
+
+        # Replacing the existing TarsoModel with the same name is allowed
+        TarsoModel(ml, prec, evap, name="tarso1")
+        assert list(ml.stressmodels.keys()) == ["tarso1"]
+
+    def test_fit_constant_false_raises_value_error(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """fit_constant=False is invalid when TarsoModel is present."""
+        ml = ps.Model(head)
+        TarsoModel(ml, prec, evap, name="tarso")
+
+        with pytest.raises(ValueError, match="fit_constant"):
+            ml.set_settings(fit_constant=False)
+
+        with pytest.raises(ValueError, match="fit_constant"):
+            ml.solve(fit_constant=False, report=False)
+
+    def test_equivalence_with_legacy_tarso(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """With only constant_d, TarsoModel + constant matches legacy absolute-head TARSO."""
+        ml = ps.Model(head)
+        tm = TarsoModel(ml, prec, evap, name="tarso")
+
+        A0, a0, d0, A1, a1, d1, f = 500.0, 100.0, 26.5, 100.0, 20.0, 27.5, -1.0
+        p = np.array([A0, a0, A1, a1, d1, f, d0])
+
+        sim = ml.simulate(p=p, return_warmup=True)
+
+        # Reference legacy absolute-head recursion
+        stress = tm.get_stress(
+            p=np.array([A0, a0, A1, a1, d1, f]),
+            tmin=sim.index[0],
+            tmax=sim.index[-1],
+            freq=ml.settings["freq"],
+        ).to_numpy()
+        c0, S0 = A0, a0 / A0
+        c1, S1 = A1, a1 / A1
+        c_e = 1.0 / (1.0 / c0 + 1.0 / c1)
+        d_e = (c1 / (c0 + c1)) * d0 + (c0 / (c0 + c1)) * d1
+        a_e = S1 * c_e
+        h_ref = np.empty(len(stress))
+        for i in range(len(stress)):
+            if i == 0:
+                h0 = (d0 + d1) / 2.0
+                high = h0 > d1
+                S, a, c, d = (S1, a_e, c_e, d_e) if high else (S0, a0, c0, d0)
+            else:
+                h0 = h_ref[i - 1]
+            exp_a = np.exp(-1.0 / a)
+            h_ref[i] = (h0 - d) * exp_a + stress[i] * c * (1.0 - exp_a) + d
+            newhigh = h_ref[i] > d1
+            if high != newhigh:
+                dtdr = (
+                    -S * c * np.log((d1 - d - stress[i] * c) / (h0 - d - stress[i] * c))
+                )
+                high = newhigh
+                S, a, c, d = (S1, a_e, c_e, d_e) if high else (S0, a0, c0, d0)
+                exp_a = np.exp(-(1.0 - dtdr) / a)
+                h_ref[i] = (d1 - d) * exp_a + stress[i] * c * (1.0 - exp_a) + d
+
+        np.testing.assert_allclose(sim.to_numpy(), h_ref, rtol=1e-12, atol=1e-12)
+
+        # Additive identity: constant_d + contribution == simulation
+        ml.set_parameter("tarso_A0", initial=A0)
+        ml.set_parameter("tarso_a0", initial=a0)
+        ml.set_parameter("tarso_A1", initial=A1)
+        ml.set_parameter("tarso_a1", initial=a1)
+        ml.set_parameter("tarso_d1", initial=d1)
+        ml.set_parameter("tarso_f", initial=f)
+        ml.set_parameter("constant_d", initial=d0)
+        contrib = ml.get_contribution("tarso")
+        np.testing.assert_allclose(
+            (contrib + d0).to_numpy(),
+            ml.simulate().to_numpy(),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+    def test_combined_with_other_stressmodels_order_and_physics(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series, step: pd.Series
+    ) -> None:
+        """TarsoModel works with other stressmodels regardless of insertion order."""
+        # Model 1: TarsoModel added FIRST, then StepModel and StressModel
+        ml1 = ps.Model(head)
+        TarsoModel(ml1, prec, evap, name="tarso")
+        StepModel(ml1, tstart="2012-06-01", name="step", rfunc=ps.One())
+        StressModel(
+            ml1, step, rfunc=ps.Exponential(), name="pump", up=False, settings="well"
+        )
+
+        # Model 2: StepModel and StressModel added FIRST, then TarsoModel
+        ml2 = ps.Model(head)
+        StepModel(ml2, tstart="2012-06-01", name="step", rfunc=ps.One())
+        StressModel(
+            ml2, step, rfunc=ps.Exponential(), name="pump", up=False, settings="well"
+        )
+        TarsoModel(ml2, prec, evap, name="tarso")
+
+        # Set identical parameters on both models
+        params = {
+            "tarso_A0": 500.0,
+            "tarso_a0": 100.0,
+            "tarso_A1": 100.0,
+            "tarso_a1": 20.0,
+            "tarso_d1": 27.5,
+            "tarso_f": -1.0,
+            "step_A": -0.5,
+            "pump_A": -0.4,
+            "pump_a": 30.0,
+            "constant_d": 27.0,
+        }
+        for ml in (ml1, ml2):
+            for pname, val in params.items():
+                ml.set_parameter(pname, initial=val)
+
+        sim1 = ml1.simulate()
+        sim2 = ml2.simulate()
+        np.testing.assert_allclose(sim1.to_numpy(), sim2.to_numpy(), rtol=1e-12)
+
+        # Additive identity: constant + sum(contributions) == sim
+        contribs1 = ml1.get_contributions(split=False)
+        total1 = sum(contribs1) + params["constant_d"]
+        np.testing.assert_allclose(total1.to_numpy(), sim1.to_numpy(), rtol=1e-12)
+
+        # Verify steady-state nonlinear attenuation above threshold vs below threshold
+        # Constant recharge r0=0.002 m/d, c0=500 -> u_lin=1.0 m
+        # Above threshold (d0=27.0, d1=27.2, step=-0.2):
+        #   head change from step should be (c1 / (c0 + c1)) * (-0.2) = (100/600)*(-0.2)
+        idx = pd.date_range("2000-01-01", "2020-12-31", freq="D")
+        const_prec = pd.Series(0.002, index=idx, name="prec")
+        const_evap = pd.Series(0.0, index=idx, name="evap")
+        obs = pd.Series(27.5, index=idx, name="head")
+
+        def _steady_head(d1_val: float, step_val: float) -> float:
+            m = ps.Model(obs)
+            TarsoModel(m, const_prec, const_evap, name="tarso", dmin=20.0, dmax=40.0)
+            StepModel(m, tstart="2005-01-01", name="step", rfunc=ps.One())
+            m.set_parameter("tarso_A0", initial=500.0)
+            m.set_parameter("tarso_a0", initial=50.0)
+            m.set_parameter("tarso_A1", initial=100.0)
+            m.set_parameter("tarso_a1", initial=10.0)
+            m.set_parameter("tarso_d1", initial=d1_val)
+            m.set_parameter("tarso_f", initial=-1.0)
+            m.set_parameter("step_A", initial=step_val)
+            m.set_parameter("constant_d", initial=27.0)
+            return float(m.simulate(tmin="2015-01-01", tmax="2020-12-31").iloc[-1])
+
+        # Below threshold (d1 = 35.0): full step effect (-0.2)
+        dh_below = _steady_head(35.0, -0.2) - _steady_head(35.0, 0.0)
+        np.testing.assert_allclose(dh_below, -0.2, atol=1e-6)
+
+        # Above threshold (d1 = 27.2): attenuated by c1 / (c0 + c1) = 100 / 600
+        dh_above = _steady_head(27.2, -0.2) - _steady_head(27.2, 0.0)
+        np.testing.assert_allclose(dh_above, -0.2 * (100.0 / 600.0), atol=1e-6)
+
+    def test_solve_with_other_stressmodels_and_cache_jacobian(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """Cache must not return stale TarsoModel results when base parameters change."""
+        ml = ps.Model(head)
+        TarsoModel(ml, prec, evap, name="tarso")
+        StepModel(ml, tstart="2012-06-01", name="step", rfunc=ps.One())
+        ml.set_parameter("tarso_d1", initial=float(head.quantile(0.6)))
+        ml.set_parameter("step_A", initial=-0.2)
+
+        p_base = ml.get_parameters()
+
+        # Perturb constant_d and step_A with cache ON vs OFF and ensure identical sims
+        for pname in ("constant_d", "step_A"):
+            idx_p = ml.parameters.index.get_loc(pname)
+            p_pert = p_base.copy()
+            p_pert[idx_p] += 0.1
+            with ps.temporarily_enable_cache():
+                s_base_cached = ml.simulate(p=p_base)
+                s_pert_cached = ml.simulate(p=p_pert)
+            with ps.temporarily_disable_cache():
+                s_base_nocache = ml.simulate(p=p_base)
+                s_pert_nocache = ml.simulate(p=p_pert)
+            np.testing.assert_allclose(s_base_cached, s_base_nocache, rtol=1e-12)
+            np.testing.assert_allclose(s_pert_cached, s_pert_nocache, rtol=1e-12)
+            # Perturbing constant_d / step_A must actually change total simulation
+            assert not np.allclose(s_base_cached, s_pert_cached)
+
+        # Solve model end-to-end and verify responses and copy/round-trip
+        ml.solve(report=False)
+        assert not ml.simulate().isna().any()
+        sr = ml.get_step_response("tarso")
+        assert isinstance(sr, pd.DataFrame)
+        assert list(sr.columns) == ["tarso_rf0", "tarso_rf1"]
+
+        ml_copy = ml.copy()
+        np.testing.assert_allclose(
+            ml.simulate().to_numpy(), ml_copy.simulate().to_numpy(), rtol=1e-12
+        )
+
+    def test_get_responses_with_flex_recharge(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series
+    ) -> None:
+        """_get_responses should unpack cleanly when recharge has > 1 parameter."""
+        ml = ps.Model(head)
+        TarsoModel(ml, prec, evap, recharge=ps.rch.FlexModel(), name="tarso")
+        sr = ml.get_step_response("tarso")
+        assert isinstance(sr, pd.DataFrame)
+        assert list(sr.columns) == ["tarso_rf0", "tarso_rf1"]
+
+    def test_load_legacy_pas_file_migrates_d0_to_constant(self, tmp_path) -> None:
+        """Loading a legacy TarsoModel .pas file migrates tarso_d0 to constant_d."""
+        pas_file = (
+            ps.io.base.Path(__file__).parent
+            / "data"
+            / "pas_files_1.13.2"
+            / "TarsoModel.pas"
+        )
+        ml = ps.io.load(pas_file)
+        assert ml.constant is not None
+        assert "constant_d" in ml.parameters.index
+        assert "tarso_d0" not in ml.parameters.index
+        np.testing.assert_allclose(
+            ml.parameters.at["constant_d", "initial"], 0.4998689169034213
+        )
+
+        # Simulation and contribution should work and obey additive identity
+        sim = ml.simulate(tmin="2000-01-01", tmax="2000-12-30")
+        contrib = ml.get_contribution("tarso", tmin="2000-01-01", tmax="2000-12-30")
+        np.testing.assert_allclose(
+            (contrib + ml.parameters.at["constant_d", "initial"]).to_numpy(),
+            sim.to_numpy(),
+            rtol=1e-12,
+        )
+
+        # Round-trip save & reload in new format
+        out_file = tmp_path / "tarso_v2.pas"
+        ml.to_file(out_file)
+        ml_reloaded = ps.io.load(out_file)
+        np.testing.assert_allclose(
+            ml.simulate(tmin="2000-01-01", tmax="2000-12-30").to_numpy(),
+            ml_reloaded.simulate(tmin="2000-01-01", tmax="2000-12-30").to_numpy(),
+            rtol=1e-12,
+        )
