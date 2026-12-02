@@ -20,57 +20,93 @@ class TestTarsoModelNumba:
         # Access the Python version directly via py_func attribute
         tarso_py_func = TarsoModel.tarso.py_func
 
-        # Parameters (A0, a0, d0, A1, a1, d1)
-        p = np.array([0.9, 10.0, 4.0, 0.8, 15.0, 6.0])
+        # Parameters (A0, a0, A1, a1, d1) and constant base d0 = 4.0
+        p = np.array([0.9, 10.0, 0.8, 15.0, 6.0])
+        base = np.full(self.npoints, 4.0)
         dt = 1.0
 
         # Call the Python function directly
-        result = tarso_py_func(p, self.r, dt)
+        result = tarso_py_func(p, self.r, dt, base)
+        head = base + result
 
         # Check basic properties
         assert len(result) == len(self.r)
         assert not np.isnan(result).any()
 
-        # Result should be bounded by drainage levels plus some margin
-        assert np.all(result >= p[2] - 1)  # Near or above d0
-        assert np.all(result <= p[5] + 1)  # Near or below d1
+        # Total head should be bounded by drainage levels plus some margin
+        assert np.all(head >= 4.0 - 1)  # Near or above d0
+        assert np.all(head <= p[4] + 1)  # Near or below d1
+
+        # Numba-compiled version should match py_func
+        result_njit = TarsoModel.tarso(p, self.r, dt, base)
+        np.testing.assert_allclose(result_njit, result)
+
+    def test_tarso_default_base_none(self) -> None:
+        """Test tarso function with base=None (equivalent to base=0)."""
+        p = np.array([0.9, 10.0, 0.8, 15.0, 2.0])
+        dt = 1.0
+        res_none = TarsoModel.tarso(p, self.r, dt)
+        res_zero = TarsoModel.tarso(p, self.r, dt, np.zeros(self.npoints))
+        np.testing.assert_allclose(res_none, res_zero)
 
     def test_tarso_parameter_variations(self) -> None:
         """Test tarso function with different parameter values."""
         tarso_py_func = TarsoModel.tarso.py_func
         dt = 1.0
 
-        # Test different parameter combinations
-        test_parameters = [
+        # Test different parameter combinations: (A0, a0, A1, a1, d1), d0
+        test_cases = [
             # Different drainage level scenarios
-            np.array([0.8, 10.0, 2.0, 0.7, 12.0, 4.0]),  # Lower drainage levels
-            np.array([0.9, 15.0, 6.0, 0.8, 20.0, 8.0]),  # Higher drainage levels
-            np.array([0.9, 10.0, 4.0, 0.8, 15.0, 4.5]),  # Close drainage levels
+            (np.array([0.8, 10.0, 0.7, 12.0, 4.0]), 2.0),  # Lower drainage levels
+            (np.array([0.9, 15.0, 0.8, 20.0, 8.0]), 6.0),  # Higher drainage levels
+            (np.array([0.9, 10.0, 0.8, 15.0, 4.5]), 4.0),  # Close drainage levels
             # Different response characteristics
-            np.array([0.5, 5.0, 4.0, 0.4, 7.0, 6.0]),  # Faster response
-            np.array([1.5, 25.0, 4.0, 1.3, 30.0, 6.0]),  # Slower response
+            (np.array([0.5, 5.0, 0.4, 7.0, 6.0]), 4.0),  # Faster response
+            (np.array([1.5, 25.0, 1.3, 30.0, 6.0]), 4.0),  # Slower response
         ]
 
-        for p in test_parameters:
-            result = tarso_py_func(p, self.r, dt)
+        for p, d0 in test_cases:
+            base = np.full(self.npoints, d0)
+            result = tarso_py_func(p, self.r, dt, base)
+            head = base + result
 
             # Basic checks for each parameter set
             assert len(result) == len(self.r)
             assert not np.isnan(result).any()
 
             # Results should generally be bounded by drainage levels
-            assert np.all(result >= p[2] - 2)
-            assert np.all(result <= p[5] + 2)
+            assert np.all(head >= d0 - 2)
+            assert np.all(head <= p[4] + 2)
 
     def test_tarso_dt_variations(self) -> None:
         """Test tarso function with different time step values."""
         tarso_py_func = TarsoModel.tarso.py_func
-        p = np.array([0.9, 10.0, 4.0, 0.8, 15.0, 6.0])
+        p = np.array([0.9, 10.0, 0.8, 15.0, 6.0])
+        base = np.full(self.npoints, 4.0)
 
         # Test different dt values
         for dt in [0.1, 0.5, 1.0, 2.0, 5.0]:
-            result = tarso_py_func(p, self.r, dt)
+            result = tarso_py_func(p, self.r, dt, base)
 
             # Basic checks
             assert len(result) == len(self.r)
             assert not np.isnan(result).any()
+
+    def test_tarso_varying_base_and_complex_step(self) -> None:
+        """Test tarso with time-varying base (including step jump) and complex inputs."""
+        p = np.array([0.9, 10.0, 0.4, 5.0, 5.0])
+        dt = 1.0
+        base = np.full(self.npoints, 4.0)
+        base[40:] = 5.5  # Jump above threshold d1
+
+        res = TarsoModel.tarso(p, self.r, dt, base)
+        assert not np.isnan(res).any()
+        assert np.all(np.isfinite(res))
+
+        # Complex-step perturbation on base should produce finite imaginary derivative
+        eps = 1e-20
+        base_c = base.astype(np.complex128) + 1j * eps
+        res_c = TarsoModel.tarso(p, self.r, dt, base_c)
+        assert np.iscomplexobj(res_c)
+        np.testing.assert_allclose(res_c.real, res)
+        assert not np.isnan(res_c.imag).any()
