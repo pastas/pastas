@@ -260,17 +260,17 @@ def ccf(
         # create integer arrays for the results
         lags = lags.astype(float)
 
-    use_numba = options.numba and hasattr(_compute_ccf_gaussian, "signatures")
+    use_numba = options.numba and hasattr(_compute_ccf_gaussian_numba, "signatures")
     if bin_method == "rectangle":
         if use_numba:
-            c, b = _compute_ccf_rectangle(lags, t_x, x, t_y, y, bin_width)
+            c, b = _compute_ccf_rectangle_numba(lags, t_x, x, t_y, y, bin_width)
         else:
-            c, b = _compute_ccf_rectangle_numpy(lags, t_x, x, t_y, y, bin_width)
+            c, b = _compute_ccf_rectangle(lags, t_x, x, t_y, y, bin_width)
     elif bin_method == "gaussian":
         if use_numba:
-            c, b = _compute_ccf_gaussian(lags, t_x, x, t_y, y, bin_width)
+            c, b = _compute_ccf_gaussian_numba(lags, t_x, x, t_y, y, bin_width)
         else:
-            c, b = _compute_ccf_gaussian_numpy(lags, t_x, x, t_y, y, bin_width)
+            c, b = _compute_ccf_gaussian(lags, t_x, x, t_y, y, bin_width)
     elif bin_method == "regular":
         c, b = _compute_ccf_regular(lags, x, y)
     else:
@@ -339,7 +339,7 @@ def _preprocess(
 
 
 @njit(parallel=True, nogil=True, cache=True)  # parallel is controlled by ps.options
-def _compute_ccf_rectangle(
+def _compute_ccf_rectangle_numba(
     lags: ArrayLike,
     t_x: ArrayLike,
     x: ArrayLike,
@@ -435,7 +435,7 @@ def _compute_ccf_rectangle(
 
 
 @njit(parallel=True, nogil=True, cache=True)  # parallel is controlled by ps.options
-def _compute_ccf_gaussian(
+def _compute_ccf_gaussian_numba(
     lags: ArrayLike,
     t_x: ArrayLike,
     x: ArrayLike,
@@ -533,7 +533,7 @@ def _expand_index_windows(
     return j_idx, i_idx
 
 
-def _compute_ccf_rectangle_numpy(
+def _compute_ccf_rectangle(
     lags: ArrayLike,
     t_x: ArrayLike,
     x: ArrayLike,
@@ -544,7 +544,9 @@ def _compute_ccf_rectangle_numpy(
     """Vectorized NumPy implementation of rectangular binning when Numba is disabled."""
     n = len(t_x)
     if n > 1 and (np.any(np.diff(t_x) < 0) or np.any(np.diff(t_y) < 0)):
-        py_fn = getattr(_compute_ccf_rectangle, "py_func", _compute_ccf_rectangle)
+        py_fn = getattr(
+            _compute_ccf_rectangle_numba, "py_func", _compute_ccf_rectangle_numba
+        )
         return py_fn(lags, t_x, x, t_y, y, bin_width)
 
     c = np.empty_like(lags, dtype=float)
@@ -599,7 +601,7 @@ def _compute_ccf_rectangle_numpy(
     return c, b
 
 
-def _compute_ccf_gaussian_numpy(
+def _compute_ccf_gaussian(
     lags: ArrayLike,
     t_x: ArrayLike,
     x: ArrayLike,
@@ -610,7 +612,9 @@ def _compute_ccf_gaussian_numpy(
     """Vectorized NumPy implementation of Gaussian binning when Numba is disabled."""
     n = len(t_x)
     if n > 1 and (np.any(np.diff(t_x) < 0) or np.any(np.diff(t_y) < 0)):
-        py_fn = getattr(_compute_ccf_gaussian, "py_func", _compute_ccf_gaussian)
+        py_fn = getattr(
+            _compute_ccf_gaussian_numba, "py_func", _compute_ccf_gaussian_numba
+        )
         return py_fn(lags, t_x, x, t_y, y, bin_width)
 
     c = np.empty_like(lags, dtype=float)

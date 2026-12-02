@@ -8,17 +8,17 @@ from numpy.testing import assert_allclose, assert_array_almost_equal
 import pastas as ps
 from pastas.stats.core import (
     _compute_ccf_gaussian,
-    _compute_ccf_gaussian_numpy,
+    _compute_ccf_gaussian_numba,
     _compute_ccf_rectangle,
-    _compute_ccf_rectangle_numpy,
+    _compute_ccf_rectangle_numba,
     _preprocess,
 )
 
 
 def test_compute_ccf_rectangle_py_func() -> None:
-    """Test the Python version of _compute_ccf_rectangle for coverage."""
+    """Test the Python version of _compute_ccf_rectangle_numba for coverage."""
     # Access the Python version directly via the py_func attribute
-    py_func = _compute_ccf_rectangle.py_func
+    py_func = _compute_ccf_rectangle_numba.py_func
 
     # Create test data
     lags = np.array([0.0, 1.0, 2.0, 3.0])
@@ -37,9 +37,9 @@ def test_compute_ccf_rectangle_py_func() -> None:
 
 
 def test_compute_ccf_gaussian_py_func() -> None:
-    """Test the Python version of _compute_ccf_gaussian for coverage."""
+    """Test the Python version of _compute_ccf_gaussian_numba for coverage."""
     # Access the Python version directly via the py_func attribute
-    py_func = _compute_ccf_gaussian.py_func
+    py_func = _compute_ccf_gaussian_numba.py_func
 
     # Create test data
     lags = np.array([0.0, 1.0, 2.0, 3.0])
@@ -67,8 +67,8 @@ def test_rectangle_vs_gaussian_consistency() -> None:
     y = np.array([0.0, 1.0, 2.0, 1.0])
 
     # Get Python implementations for both methods
-    rect_py = _compute_ccf_rectangle.py_func
-    gauss_py = _compute_ccf_gaussian.py_func
+    rect_py = _compute_ccf_rectangle_numba.py_func
+    gauss_py = _compute_ccf_gaussian_numba.py_func
 
     # Calculate with both methods using narrow bins
     c_rect, _ = rect_py(lags, t_x, x, t_y, y, bin_width=0.1)
@@ -129,8 +129,8 @@ def test_ccf_numba_and_numpy_match_exact() -> None:
     # Both ACF (t_x == t_y) and general CCF (t_x != t_y)
     for tx, ty in [(t_x, t_x), (t_x, t_y)]:
         c_r_ref, b_r_ref = naive_rect(lags, tx, x, ty, y, bin_width)
-        c_r_nb, b_r_nb = _compute_ccf_rectangle(lags, tx, x, ty, y, bin_width)
-        c_r_np, b_r_np = _compute_ccf_rectangle_numpy(lags, tx, x, ty, y, bin_width)
+        c_r_nb, b_r_nb = _compute_ccf_rectangle_numba(lags, tx, x, ty, y, bin_width)
+        c_r_np, b_r_np = _compute_ccf_rectangle(lags, tx, x, ty, y, bin_width)
 
         assert_allclose(c_r_nb, c_r_ref, rtol=1e-13, atol=1e-13, equal_nan=True)
         assert_allclose(b_r_nb, b_r_ref, rtol=1e-13, atol=1e-13)
@@ -138,8 +138,8 @@ def test_ccf_numba_and_numpy_match_exact() -> None:
         assert_allclose(b_r_np, b_r_ref, rtol=1e-13, atol=1e-13)
 
         c_g_ref, b_g_ref = naive_gauss(lags, tx, x, ty, y, bin_width)
-        c_g_nb, b_g_nb = _compute_ccf_gaussian(lags, tx, x, ty, y, bin_width)
-        c_g_np, b_g_np = _compute_ccf_gaussian_numpy(lags, tx, x, ty, y, bin_width)
+        c_g_nb, b_g_nb = _compute_ccf_gaussian_numba(lags, tx, x, ty, y, bin_width)
+        c_g_np, b_g_np = _compute_ccf_gaussian(lags, tx, x, ty, y, bin_width)
 
         assert_allclose(c_g_nb, c_g_ref, rtol=1e-13, atol=1e-13, equal_nan=True)
         assert_allclose(b_g_nb, b_g_ref, rtol=1e-13, atol=1e-13)
@@ -179,13 +179,13 @@ def test_ccf_unsorted_timestamps_fallback() -> None:
     x = np.array([1.0, -1.0, 0.5, 0.2])
     y = x.copy()
 
-    c_r_nb, b_r_nb = _compute_ccf_rectangle.py_func(lags, t_x, x, t_y, y, 0.5)
-    c_r_np, b_r_np = _compute_ccf_rectangle_numpy(lags, t_x, x, t_y, y, 0.5)
+    c_r_nb, b_r_nb = _compute_ccf_rectangle_numba.py_func(lags, t_x, x, t_y, y, 0.5)
+    c_r_np, b_r_np = _compute_ccf_rectangle(lags, t_x, x, t_y, y, 0.5)
     assert_allclose(c_r_nb, c_r_np, equal_nan=True)
     assert_allclose(b_r_nb, b_r_np)
 
-    c_g_nb, b_g_nb = _compute_ccf_gaussian.py_func(lags, t_x, x, t_y, y, 0.5)
-    c_g_np, b_g_np = _compute_ccf_gaussian_numpy(lags, t_x, x, t_y, y, 0.5)
+    c_g_nb, b_g_nb = _compute_ccf_gaussian_numba.py_func(lags, t_x, x, t_y, y, 0.5)
+    c_g_np, b_g_np = _compute_ccf_gaussian(lags, t_x, x, t_y, y, 0.5)
     assert_allclose(c_g_nb, c_g_np, equal_nan=True)
     assert_allclose(b_g_nb, b_g_np)
 
