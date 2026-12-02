@@ -843,29 +843,38 @@ class TestTarsoModel:
         assert isinstance(sr, pd.DataFrame)
         assert list(sr.columns) == ["tarso_rf0", "tarso_rf1"]
 
-    def test_load_legacy_pas_file_migrates_d0_to_constant(self, tmp_path) -> None:
+    def test_load_legacy_pas_file_migrates_d0_to_constant(
+        self, head: pd.Series, prec: pd.Series, evap: pd.Series, tmp_path
+    ) -> None:
         """Loading a legacy TarsoModel .pas file migrates tarso_d0 to constant_d."""
-        pas_file = (
-            ps.io.base.Path(__file__).parent
-            / "data"
-            / "pas_files_1.13.2"
-            / "TarsoModel.pas"
-        )
-        ml = ps.io.load(pas_file)
+        ml_ref = ps.Model(head)
+        TarsoModel(ml_ref, prec, evap, name="tarso")
+        ml_ref.set_parameter("constant_d", initial=26.5)
+
+        # Build a legacy-format .pas file (no constant, tarso_d0 parameter instead)
+        data = ml_ref.to_dict()
+        data.pop("constant", None)
+        params = data["parameters"].copy().rename(index={"constant_d": "tarso_d0"})
+        params.at["tarso_d0", "name"] = "tarso"
+        data["parameters"] = params
+
+        legacy_file = tmp_path / "legacy_tarso.pas"
+        ps.io.base.dump(legacy_file, data)
+
+        ml = ps.io.load(legacy_file)
         assert ml.constant is not None
         assert "constant_d" in ml.parameters.index
         assert "tarso_d0" not in ml.parameters.index
-        np.testing.assert_allclose(
-            ml.parameters.at["constant_d", "initial"], 0.4998689169034213
-        )
+        np.testing.assert_allclose(ml.parameters.at["constant_d", "initial"], 26.5)
 
-        # Simulation and contribution should work and obey additive identity
-        sim = ml.simulate(tmin="2000-01-01", tmax="2000-12-30")
-        contrib = ml.get_contribution("tarso", tmin="2000-01-01", tmax="2000-12-30")
+        # Simulation and contribution should match reference and obey additive identity
+        sim = ml.simulate()
+        contrib = ml.get_contribution("tarso")
         np.testing.assert_allclose(
-            (contrib + ml.parameters.at["constant_d", "initial"]).to_numpy(),
-            sim.to_numpy(),
-            rtol=1e-12,
+            sim.to_numpy(), ml_ref.simulate().to_numpy(), rtol=1e-12
+        )
+        np.testing.assert_allclose(
+            (contrib + 26.5).to_numpy(), sim.to_numpy(), rtol=1e-12
         )
 
         # Round-trip save & reload in new format
@@ -873,7 +882,5 @@ class TestTarsoModel:
         ml.to_file(out_file)
         ml_reloaded = ps.io.load(out_file)
         np.testing.assert_allclose(
-            ml.simulate(tmin="2000-01-01", tmax="2000-12-30").to_numpy(),
-            ml_reloaded.simulate(tmin="2000-01-01", tmax="2000-12-30").to_numpy(),
-            rtol=1e-12,
+            sim.to_numpy(), ml_reloaded.simulate().to_numpy(), rtol=1e-12
         )
