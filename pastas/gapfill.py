@@ -13,6 +13,7 @@ from pandas import (
 )
 from scipy.stats import norm
 
+from pastas.noisemodels import ArNoiseModel
 from pastas.typing import Model
 
 
@@ -31,9 +32,14 @@ def gap_fill(
     ----------
     head : pandas.Series
         Hydraulic head time series with gaps. The timestamps where the gaps occur
-        should be present in the index, but the values should be NaN.
+        should be present in the index, but the values should be NaN. The gaps must
+        correspond to missing measurements in the observation series of the Pastas
+        model (`ml`): the corrections are conditioned on the model residuals, and a
+        measurement that exists in the model but not in `head` would be conditioned
+        on from inside the gap.
     ml : Model
-        Pastas model to simulate the head.
+        Pastas model to simulate the head. When `use_noisemodel` is True, the model
+        must contain a `pastas.ArNoiseModel`.
     tmin : pandas.Timestamp | str | None, optional
         Start date of the simulation. If None, uses the start of the head series.
     tmax : pandas.Timestamp | str | None, optional
@@ -43,7 +49,7 @@ def gap_fill(
         the 95% prediction intervals. If None, no prediction intervals are computed.
     use_noisemodel : bool, optional
         Whether to use the noise model for the correction. Default is False.
-        Currently only works with a `pastas.ArNoiseModel`.
+        Only `pastas.ArNoiseModel` is supported.
     freq : str | None, optional
         Frequency for the extended date range. If None, tries to infer from the head
         series. Required if head is empty and tmin/tmax are provided.
@@ -53,23 +59,24 @@ def gap_fill(
     pandas.Series | pandas.DataFrame
         Head time series with gaps filled as a pandas.Series if sig_level is None,
         otherwise as a pandas.DataFrame with columns "head_filled", "lower", and
-        "upper", representing the filled head and the prediction intervals.
-
-    Notes
-    -----
-    The gaps in the head time series are filled using the Pastas model simulation.
-    If sig_level is specified, prediction intervals are also computed using the noise
-    model. This currently only works with a `ps.ArNoiseModel`.
-
-    Example
-    -------
-    >>> ps.gapfill(head=head.asfreq("D"), ml=ml, tmin="2000-01-01", tmax="2000-12-31")
+        "upper", representing the filled head and the prediction intervals. The
+        prediction interval is zero (lower equals upper) at timestamps with a
+        measurement.
 
     Raises
     ------
     ValueError
-        Raised if use_noisemodel is True but no noise model is available in the Pastas
-        model.
+        - If `use_noisemodel` is True but the Pastas model has no noise model, or
+          the noise model is not a `pastas.ArNoiseModel`.
+        - If `head` is empty and tmin, tmax or freq are missing.
+        - If fewer than two residuals are available in the requested period, so
+          that the residual variance cannot be estimated.
+        - If the (inferred) frequency does not cover all measurement timestamps
+          when extending the head series.
+
+    Example
+    -------
+    >>> ps.gap_fill(head=head.asfreq("D"), ml=ml, tmin="2000-01-01", tmax="2000-12-31")
 
     """
     # Handle empty series first without tmin or tmax provided
@@ -84,6 +91,19 @@ def gap_fill(
                 "Please provide the freq parameter explicitly."
             )
         head = head.reindex(date_range(start=tmin, end=tmax, freq=freq), dtype=float)
+
+    # Check the noise model before doing any work
+    if use_noisemodel:
+        if ml.noisemodel is None:
+            raise ValueError(
+                "use_noisemodel is True, but no noise model is available in the "
+                "Pastas model."
+            )
+        if not isinstance(ml.noisemodel, ArNoiseModel):
+            raise ValueError(
+                f"gap_fill only supports the pastas.ArNoiseModel, got "
+                f"{ml.noisemodel._name}."
+            )
 
     # Determine tmin and tmax first, converting strings to Timestamp
     if tmin is None:
@@ -110,24 +130,30 @@ def gap_fill(
     sim = ml.simulate(tmin=tmin, tmax=tmax)
     res = ml.residuals(tmin=tmin, tmax=tmax)
 
-    if use_noisemodel:
-        if not ml.noisemodel:
-            raise ValueError("No noise model available in the Pastas model.")
-        else:
-            # do not apply tmin/tmax when computing dt so it uses calibration defaults that were used to estimate alpha
-            dt = ml.observations().index.to_series().diff().median() / Timedelta("1D")
-            noise_var = ml.noise(tmin=tmin, tmax=tmax).var()
-    else:
-        res_var = res.var()
+    if len(res) < 2:
+        raise ValueError(
+            "Fewer than two residuals available in the requested period, cannot "
+            "estimate the residual variance. Check tmin and tmax against the "
+            "calibration period of the model."
+        )
+    # Estimate of the marginal residual variance (sigma_r^2 in the documentation)
+    res_var = res.var()
 
     if sig_level is not None:
         variances = Series(0.0, index=head_filled.index, dtype=float)
 
     for start, end in zip(starts, ends):
-        # Use the model to compute the filling values
-        filling = sim.loc[start:end]
-
+        # Timestamps of the gap
         tindex = head_filled.loc[start:end].index
+
+        # Evaluate the simulation on the timestamps of the gap. The simulation is
+        # computed on the frequency of the model, which may differ from the
+        # frequency of the head series.
+        filling = (
+            sim.reindex(sim.index.union(tindex))
+            .interpolate(method="time")
+            .reindex(tindex)
+        )
 
         if res.loc[:start].empty:
             r0 = Series(0.0, index=[start])
@@ -165,8 +191,7 @@ def gap_fill(
                     t1=t1,
                     tindex=tindex,
                     ml=ml,
-                    dt=dt,
-                    noise_var=noise_var,
+                    res_var=res_var,
                     r0_is_nan=r0_is_nan,
                     r1_is_nan=r1_is_nan,
                 )
@@ -204,10 +229,10 @@ def _compute_correction(
     Parameters
     ----------
     r0 : pandas.Series
-        Measured head before the gap. Should be a pandas.Series with a single value
+        Residual before the gap. Should be a pandas.Series with a single value
         and a timestamp as the index.
     r1 : pandas.Series
-        Measured head after the gap. Should be a pandas.Series with a single value
+        Residual after the gap. Should be a pandas.Series with a single value
         and a timestamp as the index.
     tindex : pandas.DatetimeIndex
         Timestamps of the gap.
@@ -216,11 +241,11 @@ def _compute_correction(
     use_noisemodel : bool, optional
         Whether to use the noise model for the correction. Default is False.
     r0_is_nan : bool, optional
-        Whether the residual before the gap (r0) is NaN (e.g., gap at start).
-        Default is False.
+        Whether the residual before the gap (r0) is unavailable (gap at the start
+        of the series, or backward extension). Default is False.
     r1_is_nan : bool, optional
-        Whether the residual after the gap (r1) is NaN (e.g., gap at end).
-        Default is False.
+        Whether the residual after the gap (r1) is unavailable (gap at the end of
+        the series, or forward extension). Default is False.
 
     Returns
     -------
@@ -230,10 +255,14 @@ def _compute_correction(
 
     Notes
     -----
-    The correction is computed based on the residuals before and after the gap.
-    If a noise model is available and use_noisemodel is True, the correction
-    takes the noise model into account. Otherwise, a simple linear interpolation
-    is used.
+    Without a noise model the residual in the gap is approximated by linear
+    interpolation between the two known residuals. When extending the series there
+    is no residual to interpolate to, and the correction is zero.
+
+    With an AR1 noise model the correction is the conditional expectation of the
+    residual given the residuals around the gap (the simple kriging estimator).
+    When extending the series there is only one residual to condition on, and the
+    correction reduces to the one-sided case.
 
     """
     t0 = r0.index[0]
@@ -247,11 +276,12 @@ def _compute_correction(
         tau = (tindex - t0) / Timedelta("1D")
         L = (t1 - t0) / Timedelta("1D")
 
-        # Compute the expectation of the residuals for the gap
         a = exp(-tau / alpha)
         b = exp(-(L - tau) / alpha)
         c = exp(-L / alpha)
 
+        # One-sided conditioning when extending the series, the two-sided
+        # bridge otherwise
         if r0_is_nan:
             correction = b * r1
         elif r1_is_nan:
@@ -261,9 +291,14 @@ def _compute_correction(
 
         correction = Series(correction, index=tindex)
     else:
-        all_index = sorted(set([t0, t1]) | set(tindex))
-        s_extended = Series({t0: r0, t1: r1}, index=all_index)
-        correction = s_extended.interpolate(method="time").loc[tindex]
+        if r0_is_nan or r1_is_nan:
+            # Without a noise model there is no information to correct the
+            # simulation when extending the time series
+            correction = Series(0.0, index=tindex)
+        else:
+            all_index = sorted(set([t0, t1]) | set(tindex))
+            s_extended = Series([r0, r1], index=[t0, t1]).reindex(all_index)
+            correction = s_extended.interpolate(method="time").loc[tindex]
 
     return correction
 
@@ -273,8 +308,7 @@ def _compute_prediction_variance(
     t1: Timestamp,
     tindex: DatetimeIndex,
     ml: Model,
-    noise_var: float,
-    dt: float,
+    res_var: float,
     r0_is_nan: bool = False,
     r1_is_nan: bool = False,
 ) -> Series:
@@ -290,14 +324,12 @@ def _compute_prediction_variance(
         Timestamps of the gap.
     ml : Model
         Pastas model.
-    dt : float
-        Time step of the observations in days.
-    noise_var : float
-        Variance of the noise.
+    res_var : float
+        Estimate of the marginal variance of the residuals (sigma_r^2).
     r0_is_nan : bool, optional
-        Whether the residual before the gap (r0) is NaN (e.g., gap at start). Default is False.
+        Whether the residual before the gap (r0) is unavailable. Default is False.
     r1_is_nan : bool, optional
-        Whether the residual after the gap (r1) is NaN (e.g., gap at end). Default is False.
+        Whether the residual after the gap (r1) is unavailable. Default is False.
 
     Returns
     -------
@@ -311,22 +343,18 @@ def _compute_prediction_variance(
     tau = (tindex - t0) / Timedelta("1D")
     L = (t1 - t0) / Timedelta("1D")
 
-    # Compute the expectation of the variance for the gap
     a = exp(-tau / alpha)
     b = exp(-(L - tau) / alpha)
     c = exp(-L / alpha)
 
-    var_res = noise_var / (1 - exp(-2 * dt / alpha))
-
-    # If we don't have both r0 and r1 (gap at start or end),
-    # use the variance of the residuals instead of the formula which may give zero
+    # One-sided conditioning when extending the series, the two-sided
+    # (AR1 bridge) variance otherwise
     if r0_is_nan:
-        var = var_res * (1 - b**2)
+        var = res_var * (1 - b**2)
     elif r1_is_nan:
-        # Use a reasonable variance estimate when we don't have both residuals
-        var = var_res * (1 - a**2)
+        var = res_var * (1 - a**2)
     else:
-        var = var_res * (1 - a**2 - b**2 + c**2) / (1 - c**2)
+        var = res_var * (1 - a**2 - b**2 + c**2) / (1 - c**2)
 
     return Series(var, index=tindex)
 
@@ -401,7 +429,14 @@ def _get_new_index(
     Returns
     -------
     pandas.DatetimeIndex
-        The extended date range covering the full tmin-tmax range with the specified frequency.
+        The extended date range covering the full tmin-tmax range with the specified
+        frequency. All original measurement timestamps are guaranteed to be present.
+
+    Raises
+    ------
+    ValueError
+        If the frequency cannot be inferred, or if the (inferred) frequency does not
+        cover all measurement timestamps of the head series.
 
     Examples
     --------
@@ -432,5 +467,12 @@ def _get_new_index(
 
     # Create the new date range
     new_index = date_range(start=tmin, end=tmax, freq=freq, name=head.index.name)
+
+    # Verify that no measurements are lost when reindexing to the new index
+    if not head.index.isin(new_index).all():
+        raise ValueError(
+            "The (inferred) frequency does not cover all measurement timestamps of "
+            "the head series. Please provide the freq parameter explicitly."
+        )
 
     return new_index
