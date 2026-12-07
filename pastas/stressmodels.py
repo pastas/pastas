@@ -58,6 +58,7 @@ __all__ = [
     "Constant",
     "LinearTrend",
     "RechargeModel",
+    "RiverModel",
     "StepModel",
     "StressModel",
     "TarsoModel",
@@ -1740,6 +1741,134 @@ class WellModel(StressModelBase):
             "up": bool(self.rfunc.up),
             "sort_wells": self.sort_wells,
         }
+        return data
+
+
+class RiverModel(StressModel):
+    """Stress model convoluting a surface water or river level with a response function.
+
+    This stress model behaves like StressModel, but normalizes the stress time series
+    before it is used and applies the predefined "waterlevel" time series
+    settings by default.
+
+    Parameters
+    ----------
+    model: pastas.Model
+        The Pastas Model instance to which the stress model is added.
+    stress: pandas.Series
+        pandas.Series with pandas.DatetimeIndex containing the water level.
+    rfunc: pastas.rfunc instance
+        An instance of the response function used in the convolution with the stress.
+    name: str
+        Name of the stressmodel.
+    up: bool or None, optional
+        True if response function is positive (default), False if negative. None if
+        you don't want to define if response is positive or negative.
+    settings: dict or str, optional
+        The settings of the stress. This can be a string referring to a predefined
+        settings dictionary (defined in ps.timeseries.settings), or a dictionary
+        with the settings to apply. Default is "waterlevel".
+    metadata: dict, optional
+        dictionary containing metadata about the stress. This is passed onto the
+        TimeSeries object.
+    gain_scale_factor: float, optional
+        the scale factor is used to set the initial value and the bounds of the gain
+        parameter, computed as 1 / gain_scale_factor.
+    max_cache_size: int, optional
+        Maximum size of the cache (in number of entries). Only used when cachetools is
+        installed and caching is enabled (see ps.set_use_cache()).
+    normalize: {"mean", "min", "max"} or float, optional
+        Normalization applied to the river level stress before it is used, by
+        subtracting a value from the stress. "mean", "min" or "max" subtract the
+        corresponding statistic of the stress series, a float subtracts that value,
+        and 0.0 (default) applies no normalization.
+
+    Examples
+    --------
+    >>> import pastas as ps
+    >>> import pandas as pd
+    >>> river = pd.Series(...)
+    >>> sm = ps.RiverModel(
+    ...     stress=river, rfunc=ps.Exponential(), name="river", normalize="mean"
+    ... )
+    """
+
+    @check_argument_model
+    def __init__(
+        self,
+        model: Model,
+        stress: Series,
+        rfunc: RFunc,
+        name: str,
+        up: bool = True,
+        settings: str | StressSettingsDict | None = None,
+        metadata: dict | None = None,
+        gain_scale_factor: float | None = None,
+        max_cache_size: int | None = None,
+        normalize: Literal["mean", "min", "max"] | float = 0.0,
+    ) -> None:
+        self.normalize = normalize
+        settings = "waterlevel" if settings is None else settings
+        super().__init__(
+            model=model,
+            stress=stress,
+            rfunc=rfunc,
+            name=name,
+            up=up,
+            settings=settings,
+            metadata=metadata,
+            gain_scale_factor=gain_scale_factor,
+            max_cache_size=max_cache_size,
+        )
+
+    def set_stress(
+        self,
+        stress: Series | TimeSeries,
+        settings: str | StressSettingsDict | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Set the stress time series, normalized according to normalize.
+
+        Parameters
+        ----------
+        stress: pandas.Series or pastas.TimeSeries
+            pandas.Series with pandas.DatetimeIndex containing the stress or a
+            pastas TimeSeries object.
+        settings: dict or str, optional
+            The settings of the stress. This can be a string referring to a predefined
+            settings dictionary (defined in ps.timeseries.settings), or a dictionary
+            with the settings to apply.
+        metadata: dict, optional
+            Dictionary with metadata of the stress time series.
+
+        """
+        if isinstance(stress, Series):
+            if self.normalize == "mean":
+                stress = stress - stress.mean()
+            elif self.normalize == "min":
+                stress = stress - stress.min()
+            elif self.normalize == "max":
+                stress = stress - stress.max()
+            else:
+                stress = stress - self.normalize
+        super().set_stress(stress=stress, settings=settings, metadata=metadata)
+
+    def to_dict(self, series: bool = True) -> dict[str, Any]:
+        """Export the stressmodel to a dictionary.
+
+        Parameters
+        ----------
+        series: bool, optional
+            Whether to include the time series in the dictionary. If False, only the
+            metadata of the time series is included. Default is True.
+
+        Returns
+        -------
+        dict
+            A dictionary containing the information of the stressmodel, including the
+            normalize parameter.
+        """
+        data = super().to_dict(series=series) | {"normalize": self.normalize}
         return data
 
 
