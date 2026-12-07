@@ -11,6 +11,7 @@ from pastas.stressmodels import (
     Constant,
     LinearTrend,
     RechargeModel,
+    RiverModel,
     StepModel,
     StressModel,
     WellModel,
@@ -576,3 +577,87 @@ class TestChangeModel:
         assert sim.name == "change_sim"
 
         # The simulation should include weighted contributions from both rfuncs
+
+
+class TestRiverModel:
+    """Test RiverModel."""
+
+    def test_default_normalize(self, river: pd.Series) -> None:
+        """Test that the default normalize=0.0 leaves the stress unchanged."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+        )
+        assert sm.normalize == 0.0
+        assert_array_equal(sm.stress.series_original.values, river.values)
+
+    @pytest.mark.parametrize("normalize", ["mean", "min", "max"])
+    def test_normalize_statistic(self, river: pd.Series, normalize: str) -> None:
+        """Test that a string normalize subtracts the corresponding statistic."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+            normalize=normalize,
+        )
+        assert sm.normalize == normalize
+        expected = river - getattr(river, normalize)()
+        assert_array_equal(sm.stress.series_original.values, expected.values)
+
+    def test_normalize_float(self, river: pd.Series) -> None:
+        """Test that a float normalize subtracts that value."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+            normalize=1.5,
+        )
+        assert sm.normalize == 1.5
+        assert_array_equal(sm.stress.series_original.values, (river - 1.5).values)
+
+    def test_default_settings(self, river: pd.Series) -> None:
+        """Test that the default settings are the predefined 'waterlevel' settings."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+        )
+        for key, value in ps.timeseries.settings["waterlevel"].items():
+            assert sm.stress.settings[key] == value
+
+    def test_custom_settings(self, river: pd.Series) -> None:
+        """Test that explicitly provided settings are respected."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+            settings={"fill_nan": "mean"},
+        )
+        assert sm.stress.settings["fill_nan"] == "mean"
+
+    def test_to_dict_and_load(self, river: pd.Series, tmp_path) -> None:
+        """Test to_dict contains normalize and a dump/load round trip preserves it."""
+        ml = _component_model(river.index)
+        sm = RiverModel(
+            model=ml,
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+            normalize="mean",
+        )
+        data = sm.to_dict()
+        assert data["class"] == "RiverModel"
+        assert data["normalize"] == "mean"
+
+        fname = tmp_path / "river_model.pas"
+        ml.to_file(fname)
+        ml_loaded = ps.io.load(fname)
+        sm_loaded = ml_loaded.stressmodels["river"]
+        assert isinstance(sm_loaded, RiverModel)
+        assert sm_loaded.normalize == "mean"

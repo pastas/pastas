@@ -43,7 +43,11 @@ def generate_test_data(
     step = pd.Series(np.zeros(len(dates)), index=dates, name="PUMP")
     step.loc[dates[len(dates) // 3] :] = 1.0  # Step at 1/3 of the time series
 
-    return head, prec, evap, temp, step
+    # Surface water level series (e.g., river)
+    river = pd.Series(np.zeros(len(dates)), index=dates, name="river")
+    river.loc[dates[len(dates) // 2] :] = 1.0
+
+    return head, prec, evap, temp, step, river
 
 
 # Basic test data fixtures
@@ -81,6 +85,12 @@ def temp(test_data: tuple[pd.Series, ...]) -> pd.Series:
 def step(test_data: tuple[pd.Series, ...]) -> pd.Series:
     """Return step series."""
     return test_data[4]
+
+
+@pytest.fixture(scope="session")
+def river(test_data: tuple[pd.Series, ...]) -> pd.Series:
+    """Return river level series."""
+    return test_data[5]
 
 
 # Model fixtures
