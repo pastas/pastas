@@ -534,6 +534,73 @@ class TestWellModel:
             in str(e.value).lower()
         )
 
+    def test_init_no_distances_custom_rfunc(self) -> None:
+        """Test WellModel without distances and a non-HantushWellModel rfunc."""
+        wm = WellModel(
+            model=_component_model(self.well1.index),
+            stress=[self.well1],
+            rfunc=ps.Exponential(),
+            name="well_exp",
+        )
+        assert wm.distances is None
+        assert isinstance(wm.rfunc, ps.Exponential)
+        assert len(wm.stresses) == 1
+
+        # default rfunc without distances should be Exponential
+        wm_default = WellModel(
+            model=_component_model(self.well1.index),
+            stress=[self.well1],
+            name="well_default",
+        )
+        assert isinstance(wm_default.rfunc, ps.Exponential)
+        assert wm_default.distances is None
+
+    def test_init_no_distances_multiple_stresses_error(self) -> None:
+        """Test error when no distances but multiple stresses are given."""
+        with pytest.raises(ValueError) as e:
+            WellModel(
+                model=_component_model(self.well1.index),
+                stress=[self.well1, self.well2],
+                rfunc=ps.Exponential(),
+                name="wells_multi_no_dist",
+            )
+        assert "only supports a single stress" in str(e.value).lower()
+
+    def test_init_distances_wrong_rfunc_error(self) -> None:
+        """Test error when distances are given with a non-HantushWellModel rfunc."""
+        with pytest.raises(ValueError) as e:
+            WellModel(
+                model=_component_model(self.well1.index),
+                stress=[self.well1, self.well2],
+                rfunc=ps.Exponential(),
+                name="wells_wrong_rfunc",
+                distances=self.distances[:2],
+            )
+        assert "must be hantushwellmodel" in str(e.value).lower()
+
+    def test_simulate_no_distances_custom_rfunc(self) -> None:
+        """Test simulate with a non-HantushWellModel rfunc (no distances)."""
+        wm = WellModel(
+            model=_component_model(self.well1.index),
+            stress=[self.well1],
+            rfunc=ps.Gamma(),
+            name="well_gamma",
+        )
+        p = wm.parameters.initial.values
+        sim = wm.simulate(p=p)
+        assert isinstance(sim, pd.Series)
+        assert len(sim) == len(self.well1)
+        assert sim.name == "well_gamma"
+
+        # get_parameters should not append a distance
+        params = wm.get_parameters()
+        assert params.ndim == 1
+        assert params.size == wm.rfunc.nparam
+
+        # to_dict should have distances=None
+        d = wm.to_dict(series=False)
+        assert d["distances"] is None
+
 
 class TestChangeModel:
     """Test ChangeModel."""
