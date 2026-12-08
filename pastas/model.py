@@ -1371,6 +1371,28 @@ class Model:
         ):
             raise TypeError(f"pmax must be a number, got {type(pmax).__name__}")
 
+        # Check if bounds are consistent
+        new_pmin = self._parameters.at[name, "pmin"] if pmin is None else pmin
+        new_pmax = self._parameters.at[name, "pmax"] if pmax is None else pmax
+        if new_pmin is not None and new_pmax is not None and new_pmin > new_pmax:
+            raise ValueError(
+                f"Lower bound (pmin={new_pmin}) of parameter {name} cannot be greater than upper bound (pmax={new_pmax})"
+            )
+
+        # Check if initial value respects bounds
+        new_initial = (
+            self._parameters.at[name, "initial"] if initial is None else initial
+        )
+        if new_initial is not None:
+            if new_pmin is not None and new_initial < new_pmin:
+                raise ValueError(
+                    f"Initial value ({new_initial}) of parameter {name} cannot be less than lower bound (pmin={new_pmin})"
+                )
+            if new_pmax is not None and new_initial > new_pmax:
+                raise ValueError(
+                    f"Initial value ({new_initial}) of parameter {name} cannot be greater than upper bound (pmax={new_pmax})"
+                )
+
         # Set the parameter properties
         if initial is not None:
             obj._set_initial(name, initial)
@@ -1397,26 +1419,6 @@ class Model:
                     f"Value {value} for parameter '{name}' was not set."
                 )
                 logger.error(msg)
-
-        # Check if bounds are consistent
-        curr_pmin = self._parameters.at[name, "pmin"]
-        curr_pmax = self._parameters.at[name, "pmax"]
-        if curr_pmin is not None and curr_pmax is not None and curr_pmin > curr_pmax:
-            raise ValueError(
-                f"Lower bound (pmin={curr_pmin}) of parameter {name} cannot be greater than upper bound (pmax={curr_pmax})"
-            )
-
-        # Check if initial value respects bounds
-        curr_initial = self._parameters.at[name, "initial"]
-        if curr_initial is not None:
-            if curr_pmin is not None and curr_initial < curr_pmin:
-                raise ValueError(
-                    f"Initial value ({curr_initial}) of parameter {name} cannot be less than lower bound (pmin={curr_pmin})"
-                )
-            if curr_pmax is not None and curr_initial > curr_pmax:
-                raise ValueError(
-                    f"Initial value ({curr_initial}) of parameter {name} cannot be greater than upper bound (pmax={curr_pmax})"
-                )
 
     def set_oseries(
         self,
