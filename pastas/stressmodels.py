@@ -1777,11 +1777,12 @@ class RiverModel(StressModel):
     max_cache_size: int, optional
         Maximum size of the cache (in number of entries). Only used when cachetools is
         installed and caching is enabled (see ps.set_use_cache()).
-    normalize: {"mean", "min", "max"} or float, optional
+    normalize: {"mean", "min", "max", "std", "median"} or float, optional
         Normalization applied to the river level stress before it is used, by
-        subtracting a value from the stress. "mean", "min" or "max" subtract the
-        corresponding statistic of the stress series, a float subtracts that value,
-        and 0.0 (default) applies no normalization.
+        subtracting a value from the stress. "mean", "min", "max", "std" or
+        "median" subtract the corresponding statistic of the stress series, a
+        float subtracts that value, and 0.0 applies no normalization. Default is
+        "mean".
 
     Examples
     --------

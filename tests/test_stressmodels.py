@@ -583,17 +583,30 @@ class TestRiverModel:
     """Test RiverModel."""
 
     def test_default_normalize(self, river: pd.Series) -> None:
-        """Test that the default normalize=0.0 leaves the stress unchanged."""
+        """Test that the default normalize='mean' subtracts the mean of the stress."""
         sm = RiverModel(
             model=_component_model(river.index),
             stress=river,
             rfunc=ps.Exponential(),
             name="river",
         )
+        assert sm.normalize == "mean"
+        expected = river - river.mean()
+        assert_array_equal(sm.stress.series_original.values, expected.values)
+
+    def test_normalize_zero(self, river: pd.Series) -> None:
+        """Test that normalize=0.0 leaves the stress unchanged."""
+        sm = RiverModel(
+            model=_component_model(river.index),
+            stress=river,
+            rfunc=ps.Exponential(),
+            name="river",
+            normalize=0.0,
+        )
         assert sm.normalize == 0.0
         assert_array_equal(sm.stress.series_original.values, river.values)
 
-    @pytest.mark.parametrize("normalize", ["mean", "min", "max"])
+    @pytest.mark.parametrize("normalize", ["mean", "min", "max", "std", "median"])
     def test_normalize_statistic(self, river: pd.Series, normalize: str) -> None:
         """Test that a string normalize subtracts the corresponding statistic."""
         sm = RiverModel(
