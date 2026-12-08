@@ -1805,7 +1805,7 @@ class RiverModel(StressModel):
         metadata: dict | None = None,
         gain_scale_factor: float | None = None,
         max_cache_size: int | None = None,
-        normalize: Literal["mean", "min", "max"] | float = 0.0,
+        normalize: Literal["mean", "min", "max", "std", "median"] | float = "mean",
     ) -> None:
         self.normalize = normalize
         settings = "waterlevel" if settings is None else settings
@@ -1843,14 +1843,11 @@ class RiverModel(StressModel):
 
         """
         if isinstance(stress, Series):
-            if self.normalize == "mean":
-                stress = stress - stress.mean()
-            elif self.normalize == "min":
-                stress = stress - stress.min()
-            elif self.normalize == "max":
-                stress = stress - stress.max()
-            else:
+            if isinstance(self.normalize, (int, float)):
                 stress = stress - self.normalize
+            else:
+                normalization = getattr(stress, self.normalize)()
+                stress = stress - normalization
         super().set_stress(stress=stress, settings=settings, metadata=metadata)
 
     def to_dict(self, series: bool = True) -> dict[str, Any]:
