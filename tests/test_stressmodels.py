@@ -546,13 +546,13 @@ class TestWellModel:
         assert isinstance(wm.rfunc, ps.Exponential)
         assert len(wm.stresses) == 1
 
-        # default rfunc without distances should be Exponential
+        # default rfunc without distances should be Hantush
         wm_default = WellModel(
             model=_component_model(self.well1.index),
             stress=[self.well1],
             name="well_default",
         )
-        assert isinstance(wm_default.rfunc, ps.Exponential)
+        assert isinstance(wm_default.rfunc, ps.Hantush)
         assert wm_default.distances is None
 
     def test_init_no_distances_multiple_stresses_error(self) -> None:
