@@ -1760,10 +1760,16 @@ class RiverModel(StressModel):
     rfunc: pastas.rfunc instance
         An instance of the response function used in the convolution with the stress.
     name: str
-        Name of the stressmodel.
+        Name of the stressmodel. Default is "river".
     up: bool or None, optional
         True if response function is positive (default), False if negative. None if
         you don't want to define if response is positive or negative.
+    normalize: {"mean", "min", "max", "std", "median"} or float, optional
+        Normalization applied to the river level stress before it is used, by
+        subtracting a value from the stress. "mean", "min", "max", "std" or
+        "median" subtract the corresponding statistic of the stress series, a
+        float subtracts that value, and 0.0 applies no normalization. Default is
+        "mean".
     settings: dict or str, optional
         The settings of the stress. This can be a string referring to a predefined
         settings dictionary (defined in ps.timeseries.settings), or a dictionary
@@ -1777,12 +1783,6 @@ class RiverModel(StressModel):
     max_cache_size: int, optional
         Maximum size of the cache (in number of entries). Only used when cachetools is
         installed and caching is enabled (see ps.set_use_cache()).
-    normalize: {"mean", "min", "max", "std", "median"} or float, optional
-        Normalization applied to the river level stress before it is used, by
-        subtracting a value from the stress. "mean", "min", "max", "std" or
-        "median" subtract the corresponding statistic of the stress series, a
-        float subtracts that value, and 0.0 applies no normalization. Default is
-        "mean".
 
     Examples
     --------
@@ -1800,16 +1800,15 @@ class RiverModel(StressModel):
         model: Model,
         stress: Series,
         rfunc: RFunc,
-        name: str,
+        name: str = "river",
         up: bool = True,
-        settings: str | StressSettingsDict | None = None,
+        normalize: Literal["mean", "min", "max", "std", "median"] | float = "mean",
+        settings: str | StressSettingsDict = "waterlevel",
         metadata: dict | None = None,
         gain_scale_factor: float | None = None,
         max_cache_size: int | None = None,
-        normalize: Literal["mean", "min", "max", "std", "median"] | float = "mean",
     ) -> None:
         self.normalize = normalize
-        settings = "waterlevel" if settings is None else settings
         super().__init__(
             model=model,
             stress=stress,
