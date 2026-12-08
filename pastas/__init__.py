@@ -44,6 +44,7 @@ from pastas.stressmodels import (
     Constant,
     LinearTrend,
     RechargeModel,
+    RiverModel,
     StepModel,
     StressModel,
     TarsoModel,
