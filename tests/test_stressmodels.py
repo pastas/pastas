@@ -601,6 +601,46 @@ class TestWellModel:
         d = wm.to_dict(series=False)
         assert d["distances"] is None
 
+    def test_init_single_series_no_distances(self) -> None:
+        """Test WellModel with a bare Series (not in a list) and no distances."""
+        wm = WellModel(
+            model=_component_model(self.well1.index),
+            stress=self.well1,
+            rfunc=ps.Exponential(),
+            name="well_single_series",
+        )
+        assert wm.distances is None
+        assert len(wm.stresses) == 1
+        assert isinstance(wm.rfunc, ps.Exponential)
+
+        # simulate should work
+        sim = wm.simulate(p=wm.parameters.initial.values)
+        assert isinstance(sim, pd.Series)
+        assert len(sim) == len(self.well1)
+
+    def test_init_single_series_with_single_distance(self) -> None:
+        """Test WellModel with a bare Series and a single distance."""
+        wm = WellModel(
+            model=_component_model(self.well1.index),
+            stress=self.well1,
+            distances=[100],
+            name="well_single_dist",
+        )
+        assert isinstance(wm.rfunc, ps.HantushWellModel)
+        assert len(wm.stresses) == 1
+        assert wm.distances.iloc[0] == 100
+
+    def test_init_single_series_multiple_distances_error(self) -> None:
+        """Test error when a bare Series is given with multiple distances."""
+        with pytest.raises(ValueError) as e:
+            WellModel(
+                model=_component_model(self.well1.index),
+                stress=self.well1,
+                distances=[100, 200],
+                name="well_mismatch",
+            )
+        assert "number of distances must match" in str(e.value).lower()
+
 
 class TestChangeModel:
     """Test ChangeModel."""

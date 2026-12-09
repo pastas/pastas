@@ -1084,8 +1084,10 @@ class WellModel(StressModelBase):
     ----------
     model: pastas.Model
         The Pastas Model instance to which the well model is added.
-    stress: list
-        list containing the stresses time series
+    stress: pandas.Series or list of pandas.Series
+        The stress time series, or a list/dict of stresses. A single Series is
+        accepted when `distances` is None (or when a single distanc is given);
+        otherwise a collection matching the length of `distances` is required.
     rfunc: pastas.rfunc instance, optional
         Response function used to simulate the effect of the stress(es). When
         `distances` is provided, the response function must be (or defaults to)
@@ -1176,7 +1178,7 @@ class WellModel(StressModelBase):
     def __init__(
         self,
         model: Model,
-        stress: Iterable[Series],
+        stress: Series | Iterable[Series],
         rfunc: RFunc | None = None,
         name: str = "well",
         up: bool = False,
@@ -1189,13 +1191,19 @@ class WellModel(StressModelBase):
         metadata: Iterable[dict[str, Any]] | None = None,
         max_cache_size: int | None = None,
     ) -> None:
-        if not isinstance(stress, (tuple, list, dict)):
+        # Allow a single Series or TimeSeries, wrap in a list for uniform handling
+        if isinstance(stress, (Series, TimeSeries)):
+            stress = [stress]
+        elif not isinstance(stress, (tuple, list, dict)):
             msg = (
-                "The value for the stress argument must be a collection of "
-                f"pandas Series or pastas TimeSeries, not {type(stress)}"
+                "The value for the stress argument must be a pandas Series,"
+                f" or a collection  of those, not {type(stress)}."
             )
             logger.error(msg)
             raise TypeError(msg)
+
+        # Normalize to a sequence of Series/TimeSeries values (dicts yield keys on iteration)
+        stress_values = list(stress.values()) if isinstance(stress, dict) else stress
 
         # Determine response function and validate distances/stress combination
         if distances is not None:
@@ -1211,26 +1219,26 @@ class WellModel(StressModelBase):
                 logger.error(msg)
                 raise ValueError(msg)
 
-            if len(distances) != len(stress):
+            if len(distances) != len(stress_values):
                 msg = (
                     "The number of distances must match the number of stresses. "
-                    f"Got {len(distances)} distances but {len(stress)} stresses."
+                    f"Got {len(distances)} distances but {len(stress_values)} stresses."
                 )
                 logger.error(msg)
                 raise ValueError(msg)
 
             self.distances = Series(
-                index=[s.name for s in stress],
+                index=[s.name for s in stress_values],
                 data=distances,
                 name="distances",
             )
         else:
             # no distances: any rfunc allowed, but only one stress permitted
-            if len(stress) > 1:
+            if len(stress_values) > 1:
                 msg = (
                     "When distances are not provided, WellModel only supports a "
-                    f"single stress. Got {len(stress)} stresses. Provide distances "
-                    "to use multiple stresses with HantushWellModel."
+                    f"single stress. Got {len(stress_values)} stresses. Provide "
+                    "distances to use multiple stresses with HantushWellModel."
                 )
                 logger.error(msg)
                 raise ValueError(msg)
