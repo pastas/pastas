@@ -223,7 +223,7 @@ def _response_memory(
 
     for sm_name in names:
         sm = model.stressmodels[sm_name]
-        if sm._name == "WellModel":
+        if sm._name == "WellModel" and sm.distances is not None:
             # HantushWellModel means the response function changes with distance
             # and therefore the memory is also distance dependent. So we compute
             # the memory for each well in the Wellmodel separately.
@@ -561,7 +561,12 @@ def _uncertainty_parameter(model: Model, parameter: str, n_std: float = 1.96):
     else:
         sm = None
     # WellModel gain is a special case, because the parameter depends on distance
-    if sm is not None and sm._name == "WellModel" and parameter.endswith("_A"):
+    if (
+        sm is not None
+        and sm._name == "WellModel"
+        and sm.distances is not None
+        and parameter.endswith("_A")
+    ):
         nwells = sm.distances.index.size
         for iw in range(nwells):
             p = sm.get_parameters(model=model, istress=iw)

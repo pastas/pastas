@@ -39,7 +39,7 @@ from .decorators import (
     set_parameter,
 )
 from .recharge import Linear
-from .rfunc import Exponential, HantushWellModel, One
+from .rfunc import Exponential, Hantush, HantushWellModel, One
 from .timeseries import TimeSeries
 from .utils import validate_name
 
@@ -1084,21 +1084,30 @@ class WellModel(StressModelBase):
     ----------
     model: pastas.Model
         The Pastas Model instance to which the well model is added.
-    stress: list
-        list containing the stresses time series
+    stress: pandas.Series or list of pandas.Series
+        The stress time series, or a list/dict of stresses. A single Series is
+        accepted when `distances` is None (or when a single distanc is given);
+        otherwise a collection matching the length of `distances` is required.
     rfunc: pastas.rfunc instance, optional
-        this model only works with the HantushWellModel response function, default is
-        None which will initialize a HantushWellModel response function.
+        Response function used to simulate the effect of the stress(es). When
+        `distances` is provided, the response function must be (or defaults to)
+        `HantushWellModel`. When `distances` is None, any response function can be
+        used, but only a single stress is allowed. Default is None, which
+        initializes a `HantushWellModel` when distances are given, or an
+        `Exponential` otherwise.
     name: str
         Name of the stressmodel. Default is "well".
     up: bool, optional
         whether a positive stress has an increasing or decreasing effect on the model,
         by default False, in which case positive stress lowers e.g., the groundwater
         level.
-    distances: array_like
+    distances: array_like, optional
         array_like of distances between the stresses (wells) and the oseries
         (monitoring well), must be in the same order as the stresses. This distance is
-        used to scale the HantushWellModel response function for each stress.
+        used to scale the HantushWellModel response function for each stress. If
+        provided, the response function is automatically set to HantushWellModel and
+        multiple stresses are allowed. If None, any response function can be used but
+        only one stress is permitted.
     settings: str, list of dict, optional
         The settings of the stress. By default this is "well". This can be a string
         referring to a predefined settings dictionary (defined in
@@ -1159,7 +1168,9 @@ class WellModel(StressModelBase):
     model. The distance(s) from the pumping well(s) to the monitoring well have to be
     provided for each stress. See :cite:t:`brakenhoff_application_2022` for more details on the methods for this model.
 
-    Only works with the HantushWellModel response function.
+    When distances are provided, this model works with the HantushWellModel response
+    function and supports multiple stresses (wells). When distances are not provided,
+    any response function can be used but only a single stress is allowed.
 
     """
 
@@ -1167,8 +1178,8 @@ class WellModel(StressModelBase):
     def __init__(
         self,
         model: Model,
-        stress: Iterable[Series],
-        rfunc: HantushWellModel | None = None,
+        stress: Series | Iterable[Series],
+        rfunc: RFunc | None = None,
         name: str = "well",
         up: bool = False,
         distances: ArrayLike | None = None,
@@ -1180,41 +1191,60 @@ class WellModel(StressModelBase):
         metadata: Iterable[dict[str, Any]] | None = None,
         max_cache_size: int | None = None,
     ) -> None:
-        if not isinstance(stress, (tuple, list, dict)):
+        # Allow a single Series or TimeSeries, wrap in a list for uniform handling
+        if isinstance(stress, (Series, TimeSeries)):
+            stress = [stress]
+        elif not isinstance(stress, (tuple, list, dict)):
             msg = (
-                "The value for the stress argument must be a collection of "
-                f"pandas Series or pastas TimeSeries, not {type(stress)}"
+                "The value for the stress argument must be a pandas Series,"
+                f" or a collection  of those, not {type(stress)}."
             )
             logger.error(msg)
             raise TypeError(msg)
 
-        # check response function
-        if rfunc is None:
-            rfunc = HantushWellModel()
-        elif not isinstance(rfunc, HantushWellModel):
-            raise NotImplementedError(
-                "WellModel only supports the rfunc HantushWellModel!"
-            )
+        # Normalize to a sequence of Series/TimeSeries values (dicts yield keys on iteration)
+        stress_values = list(stress.values()) if isinstance(stress, dict) else stress
 
-        if distances is None:
-            logger.warning(
-                "No distances provided for the WellModel. Defaulting to 1.0 for all stresses."
-            )
-            distances = [1.0] * len(stress)
+        # Determine response function and validate distances/stress combination
+        if distances is not None:
+            # distances provided: HantushWellModel is required (auto-selected if None)
+            if rfunc is None:
+                rfunc = HantushWellModel()
+            elif not isinstance(rfunc, HantushWellModel):
+                msg = (
+                    "When distances are provided, the response function must be "
+                    "HantushWellModel. Got "
+                    f"{type(rfunc).__name__}."
+                )
+                logger.error(msg)
+                raise ValueError(msg)
 
-        if len(distances) != len(stress):
-            msg = (
-                "The number of distances must match the number of stresses. "
-                f"Got {len(distances)} distances but {len(stress)} stresses."
-            )
-            logger.error(msg)
-            raise ValueError(msg)
+            if len(distances) != len(stress_values):
+                msg = (
+                    "The number of distances must match the number of stresses. "
+                    f"Got {len(distances)} distances but {len(stress_values)} stresses."
+                )
+                logger.error(msg)
+                raise ValueError(msg)
 
-        self.distances = Series(
-            index=[s.name for s in stress],
-            data=distances,
-            name="distances",
-        )
+            self.distances = Series(
+                index=[s.name for s in stress_values],
+                data=distances,
+                name="distances",
+            )
+        else:
+            # no distances: any rfunc allowed, but only one stress permitted
+            if len(stress_values) > 1:
+                msg = (
+                    "When distances are not provided, WellModel only supports a "
+                    f"single stress. Got {len(stress_values)} stresses. Provide "
+                    "distances to use multiple stresses with HantushWellModel."
+                )
+                logger.error(msg)
+                raise ValueError(msg)
+            rfunc = Hantush() if rfunc is None else rfunc
+            self.distances = None
+
         # sort wells by distance
         self.sort_wells = sort_wells
 
@@ -1236,7 +1266,8 @@ class WellModel(StressModelBase):
             max_cache_size=max_cache_size,
         )
 
-        self.rfunc.set_distances(self.distances.values)
+        if self.distances is not None:
+            self.rfunc.set_distances(self.distances.values)
         self.set_init_parameters()
 
         if self.model is not None:
@@ -1362,7 +1393,7 @@ class WellModel(StressModelBase):
             self._stress = self._handle_stress(
                 stress=stress, settings=settings, metadata=metadata
             )
-            if self.sort_wells:
+            if self.sort_wells and self.distances is not None:
                 self._stress = [
                     s
                     for _, s in sorted(
@@ -1394,7 +1425,7 @@ class WellModel(StressModelBase):
                 )
 
         # checks if everything is okay
-        if len(self._stress) != len(self.distances):
+        if self.distances is not None and len(self._stress) != len(self.distances):
             msg = (
                 "The number of stress time series must match the number of distances. "
                 f"Got {len(self._stress)} stresses but WellModel has {len(self.distances)} distances."
@@ -1408,7 +1439,7 @@ class WellModel(StressModelBase):
             logger.error(msg)
             raise ValueError(msg)
 
-        if names != list(self.distances.index):
+        if self.distances is not None and names != list(self.distances.index):
             msg = (
                 "New names of the stress time series were provided "
                 "that do not match the original names on initialization."
@@ -1480,11 +1511,19 @@ class WellModel(StressModelBase):
 
         p_arr = np.asarray(p)
         stress_by_name = {s.name: s.series for s in selected_stresses}
-        for name, r in distances.items():
-            stress = stress_by_name[name]
+        if self.distances is not None:
+            for name, r in distances.items():
+                stress = stress_by_name[name]
+                npoints = stress.index.size
+                p_with_r = np.concatenate([p_arr, np.array([r])])
+                b = self._get_block(p_with_r, dt, tmin, tmax)
+                c = fftconvolve(stress, b, "full")[:npoints]
+                h = h.add(Series(c, index=stress.index), fill_value=0.0)
+        else:
+            # no distances: single stress, convolve directly without distance
+            stress = selected_stresses[0].series
             npoints = stress.index.size
-            p_with_r = np.concatenate([p_arr, np.array([r])])
-            b = self._get_block(p_with_r, dt, tmin, tmax)
+            b = self._get_block(p_arr, dt, tmin, tmax)
             c = fftconvolve(stress, b, "full")[:npoints]
             h = h.add(Series(c, index=stress.index), fill_value=0.0)
         if istress is not None:
@@ -1526,8 +1565,13 @@ class WellModel(StressModelBase):
         else:
             return stress_df.iloc[:, istress]
 
-    def get_distances(self, istress: int | list[int] | None = None) -> Series:
-        """Get distances for the stress(es)."""
+    def get_distances(self, istress: int | list[int] | None = None) -> Series | None:
+        """Get distances for the stress(es).
+
+        Returns None when no distances were provided (single-stress mode).
+        """
+        if self.distances is None:
+            return None
         if istress is None:
             return self.distances
         elif isinstance(istress, int) and ((istress >= 0) or (istress < -1)):
@@ -1564,6 +1608,9 @@ class WellModel(StressModelBase):
             p = self.parameters.initial.values
         else:
             p = model.get_parameters(self.name)
+
+        if self.distances is None:
+            return np.asarray(p, dtype=float)
 
         distances = self.get_distances(istress=istress).values
         if distances.size > 1:
@@ -1676,19 +1723,22 @@ class WellModel(StressModelBase):
         else:
             istress = [istress]
 
-        distances = self.get_distances(istress=istress).values
-        p_with_r = np.concatenate(
-            [np.tile(p, (distances.size, 1)), distances[:, np.newaxis]],
-            axis=1,
-            dtype=float,
-        )
-
-        p = np.asarray(p_with_r, dtype=float)
+        p = np.asarray(p, dtype=float)
+        if self.distances is not None:
+            distances = self.get_distances(istress=istress).values
+            p_with_r = np.concatenate(
+                [np.tile(p, (distances.size, 1)), distances[:, np.newaxis]],
+                axis=1,
+                dtype=float,
+            )
+            p = np.asarray(p_with_r, dtype=float)
 
         responses = []
         names = []
         for ip, i in enumerate(istress):
-            response = resp_fcn(p=p[ip], dt=dt, **kwargs)
+            response = resp_fcn(
+                p=p[ip] if self.distances is not None else p, dt=dt, **kwargs
+            )
             names.append(self.stresses[i].name)
             responses.append(response)
 
@@ -1736,7 +1786,9 @@ class WellModel(StressModelBase):
         data = super().to_dict() | {
             "stress": self.dump_stress(series=series),
             "rfunc": self.rfunc.to_dict(),
-            "distances": self.distances.to_list(),
+            "distances": (
+                self.distances.to_list() if self.distances is not None else None
+            ),
             "up": bool(self.rfunc.up),
             "sort_wells": self.sort_wells,
         }
