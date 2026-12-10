@@ -103,10 +103,70 @@ class TestTarsoModelNumba:
         assert not np.isnan(res).any()
         assert np.all(np.isfinite(res))
 
-        # Complex-step perturbation on base should produce finite imaginary derivative
+        # Complex-step perturbation on base should match central finite differences
         eps = 1e-20
         base_c = base.astype(np.complex128) + 1j * eps
         res_c = TarsoModel.tarso(p, self.r, dt, base_c)
         assert np.iscomplexobj(res_c)
         np.testing.assert_allclose(res_c.real, res)
         assert not np.isnan(res_c.imag).any()
+
+        # Verify complex-step derivative matches finite differences when db varies
+        eps_fd = 1e-7
+        slope = np.linspace(0.0, 1.0, self.npoints)
+        res_plus = TarsoModel.tarso(p, self.r, dt, base + eps_fd * slope)
+        res_minus = TarsoModel.tarso(p, self.r, dt, base - eps_fd * slope)
+        fd_deriv = (res_plus - res_minus) / (2 * eps_fd)
+        cs_deriv = (
+            TarsoModel.tarso(
+                p, self.r, dt, base.astype(np.complex128) + 1j * eps * slope
+            ).imag
+            / eps
+        )
+        np.testing.assert_allclose(cs_deriv, fd_deriv, rtol=1e-6, atol=1e-8)
+
+        # Numba and pure Python py_func must match with varying base
+        res_py = TarsoModel.tarso.py_func(p, self.r, dt, base)
+        np.testing.assert_allclose(res, res_py, rtol=1e-12)
+
+    def test_tarso_no_step_overshoot_or_double_filtering(self) -> None:
+        """Changes in base above d1 scale by f_A without overshoot or double-filtering."""
+        A0, a0, A1, a1, d1 = 500.0, 100.0, 100.0, 20.0, 1.0
+        f_A = A1 / (A0 + A1)  # 1/6
+        p = np.array([A0, a0, A1, a1, d1])
+        dt = 1.0
+
+        # Constant recharge keeping head strictly above d1 in steady state:
+        # h_ss = d1 + c_e * (r - (d1 - d0) / c0) = 1.0 + (500/6) * (0.004 - 0.002) = 7/6
+        n = 400
+        r = np.full(n, 0.004)
+        base = np.zeros(n)
+        step_size = 0.6
+        base[250:] = step_size
+
+        u_step = TarsoModel.tarso(p, r, dt, base)
+        u_ref = TarsoModel.tarso(p, r, dt, np.zeros(n))
+        dh = (base + u_step) - u_ref
+
+        # Before step: identical
+        np.testing.assert_allclose(dh[:250], 0.0, atol=1e-12)
+        # On the step day and every day after: exact immediate f_A * step_size (no overshoot)
+        np.testing.assert_allclose(dh[250:], f_A * step_size, rtol=1e-10, atol=1e-10)
+
+        # Fast exponential base (a_w = 5 << a0 = 100) above d1: exact f_A * b(t), no overshoot
+        t = np.arange(n, dtype=float)
+        base_fast = np.where(t >= 250, 0.6 * (1.0 - np.exp(-(t - 250) / 5.0)), 0.0)
+        u_fast = TarsoModel.tarso(p, r, dt, base_fast)
+        dh_fast = (base_fast + u_fast) - u_ref
+        np.testing.assert_allclose(dh_fast[250:], f_A * base_fast[250:], atol=1e-10)
+
+        # Step crossing upward across d1 from below: linear up to d1, f_A above d1
+        r_low = np.full(n, 0.001)  # steady state h = 0.5 < d1 = 1.0
+        base_cross = np.zeros(n)
+        base_cross[300:] = 0.8  # unconstrained jump 0.5 -> 1.3 (0.3 above d1)
+        u_cross = TarsoModel.tarso(p, r_low, dt, base_cross)
+        h_cross = base_cross + u_cross
+        # Immediately on day 300 (before recharge decay), h_0 = 1.0 + f_A * 0.3 = 1.05;
+        # head must stay strictly <= 1.05 (no overshoot to 1.3)
+        assert h_cross[300] < 1.06
+        assert h_cross[300] > 1.02
