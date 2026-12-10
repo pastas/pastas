@@ -271,6 +271,15 @@ class Model:
         -----
         This method is internally used by the stressmodels to add
         """
+        # Prevent adding multiple stressmodels that require the base simulation
+        if stressmodel._requires_base_sim and any(
+            sm._requires_base_sim and name != stressmodel.name
+            for name, sm in self.stressmodels.items()
+        ):
+            msg = "Only one TarsoModel can be added to a Model."
+            logger.error(msg)
+            raise ValueError(msg)
+
         # Method can take multiple stressmodels at once through args
         if stressmodel.name in self.stressmodels:
             logger.warning(
@@ -452,6 +461,7 @@ class Model:
         else:
             self.constant = None
             self._parameters = self.get_init_parameters(initial=False)
+            self._check_stressmodel_compatibility()
 
     def del_transform(self) -> None:
         """Safely delete the transform from the Model."""
@@ -546,8 +556,13 @@ class Model:
 
         istart = 0  # Track parameters index to pass to stressmodel object
         sim_index_min = sim_index[0]
+        deferred = []
         for sm in self.stressmodels.values():
             p_sm = p[istart : istart + sm.nparam]
+            istart += sm.nparam
+            if sm._requires_base_sim:
+                deferred.append((sm, p_sm))
+                continue
             contrib = sm.simulate(
                 p=p_sm,
                 tmin=sim_index_min,
@@ -561,10 +576,24 @@ class Model:
                     f" with parameters {p_sm} contains NaN-values."
                 )
             sim_values += contrib.to_numpy()
-            istart += sm.nparam
         if self.constant:
             sim_values += self.constant.simulate(p[istart])
             istart += 1
+        for sm, p_sm in deferred:
+            contrib = sm.simulate(
+                p=p_sm,
+                tmin=sim_index_min,
+                tmax=tmax,
+                freq=freq,
+                dt=dt,
+                base=sim_values,
+            )
+            if contrib.hasnans:
+                logger.error(
+                    f"StressModel {sm.name} contribution simulation"
+                    f" with parameters {p_sm} contains NaN-values."
+                )
+            sim_values += contrib.to_numpy()
         if self.transform:
             sim_values = self.transform.simulate(
                 sim_values, p[istart : istart + self.transform.nparam]
@@ -1083,6 +1112,10 @@ class Model:
                 msg = "fit_constant needs to be True (for now) when a transform is used"
                 logger.error(msg)
                 raise ValueError(msg)
+            if any(sm._requires_base_sim for sm in self.stressmodels.values()):
+                msg = "fit_constant needs to be True when a TarsoModel is used"
+                logger.error(msg)
+                raise ValueError(msg)
             if self.constant is None:
                 msg = "fit_constant needs a Constant to be set in the model"
                 logger.error(msg)
@@ -1248,6 +1281,10 @@ class Model:
             if not self.settings["fit_constant"]:
                 if self.transform is not None:
                     msg = "fit_constant needs to be True (for now) when a transform is used"
+                    logger.error(msg)
+                    raise ValueError(msg)
+                if any(sm._requires_base_sim for sm in self.stressmodels.values()):
+                    msg = "fit_constant needs to be True when a TarsoModel is used"
                     logger.error(msg)
                     raise ValueError(msg)
                 self._parameters.at["constant_d", "vary"] = False
@@ -1821,10 +1858,40 @@ class Model:
 
         dt = _get_dt(freq)
 
+        sm = self.stressmodels[name]
         kwargs = {"tmin": tmin_warm, "tmax": tmax, "freq": freq, "dt": dt}
         if istress is not None:
             kwargs["istress"] = istress
-        contrib = self.stressmodels[name].simulate(p, **kwargs)
+        if sm._requires_base_sim:
+            base_tmin = tmin_warm
+            base_tmax = tmax
+            if base_tmin is None or base_tmax is None:
+                stress_idx = sm.get_stress(
+                    p=p, tmin=tmin_warm, tmax=tmax, freq=freq
+                ).index
+                base_tmin = stress_idx[0]
+                base_tmax = stress_idx[-1]
+            sim_index = _get_sim_index(
+                tmin=base_tmin, tmax=base_tmax, freq=freq, time_offset=self.time_offset
+            )
+            base = np.zeros(sim_index.size, dtype=np.float64)
+            for other_name, other_sm in self.stressmodels.items():
+                if other_sm._requires_base_sim:
+                    continue
+                p_other = self.get_parameters(other_name)
+                base += other_sm.simulate(
+                    p=p_other,
+                    tmin=sim_index[0],
+                    tmax=base_tmax,
+                    freq=freq,
+                    dt=dt,
+                ).to_numpy()
+            if self.constant:
+                base += self.constant.simulate(
+                    self.get_parameters(self.constant.name)[0]
+                )
+            kwargs["base"] = base
+        contrib = sm.simulate(p, **kwargs)
 
         # Respect provided tmin/tmax at this point, since warmup matters for
         # simulation but should not be returned, unless return_warmup=True.
