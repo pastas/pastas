@@ -2480,13 +2480,10 @@ class TarsoModel(RechargeModel):
     the model's constant (``constant_d``; or 0.0 if the model has no constant). When
     the total simulated head (base simulation from the constant and any other stress
     models plus the TarsoModel contribution) reaches the upper drainage level
-    ``d1``, the second response function becomes active. Changes in the base
-    simulation above ``d1`` are scaled by ``A1 / (A0 + A1)`` so that other stress
-    models retain their own response functions without step overshoot or double
-    filtering. TarsoModel can be combined with other stress models, a constant, or
-    a transform, but only one TarsoModel can be added to a model. TarsoModel
-    inherits from RechargeModel. Only parameters specific to the child class are
-    named above.
+    ``d1``, the second response function becomes active. TarsoModel can be combined
+    with other stress models, a constant, or a transform, but only one TarsoModel
+    can be added to a model. TarsoModel inherits from RechargeModel. Only parameters
+    specific to the child class are named above.
 
     """
 
@@ -2718,7 +2715,6 @@ class TarsoModel(RechargeModel):
         c_e = 1.0 / ((1.0 / c0) + (1.0 / c1))
         a_e = S1 * c_e
         c_ratio = c0 / (c0 + c1)
-        f_A = c1 / (c0 + c1)
 
         u = np.empty(len(r), dtype=dtype)
         for i in range(len(r)):
@@ -2726,28 +2722,8 @@ class TarsoModel(RechargeModel):
             u_e = c_ratio * d1_i
             if i == 0:
                 u0 = 0.5 * d1_i
-            elif base is None:
-                u0 = u[i - 1]
             else:
-                db = base[i] - base[i - 1]
-                if db == 0.0:
-                    u0 = u[i - 1]
-                else:
-                    # Apply threshold scaling f_A to the portion of db above d1
-                    # so changes in base do not overshoot or get double-filtered.
-                    h_prev = base[i - 1] + u[i - 1]
-                    if h_prev.real > d1.real:
-                        excess = (h_prev - d1) / f_A + db
-                        if excess.real > 0.0:
-                            u0 = u[i - 1] - c_ratio * db
-                        else:
-                            u0 = d1_i + excess
-                    else:
-                        excess = h_prev + db - d1
-                        if excess.real > 0.0:
-                            u0 = d1_i + f_A * excess
-                        else:
-                            u0 = u[i - 1]
+                u0 = u[i - 1]
 
             # Use .real for comparison to support complex-step differentiation
             high = u0.real > d1_i.real
