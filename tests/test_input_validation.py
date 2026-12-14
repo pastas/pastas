@@ -56,6 +56,55 @@ class TestInputValidation:
         with pytest.raises(ValueError):
             ml.set_parameter(param_name, initial=10.0, pmin=1.0, pmax=5.0)
 
+    def test_set_parameter_inconsistent_leaves_model_unchanged(
+        self, ml_recharge: ps.Model
+    ) -> None:
+        """Test that failed set_parameter calls do not mutate model or component."""
+        ml = ml_recharge
+        param_name = "rch_a"
+        ml.set_parameter(param_name, initial=10.0, pmin=1.0, pmax=100.0)
+
+        expected_params = ml.parameters.copy()
+        expected_sm_params = ml.stressmodels["rch"].parameters.copy()
+
+        # pmin > pmax
+        with pytest.raises(ValueError):
+            ml.set_parameter(
+                param_name, initial=10.0, vary=False, pmin=50.0, pmax=5.0, optimal=10.0
+            )
+        pd.testing.assert_frame_equal(ml.parameters, expected_params)
+        pd.testing.assert_frame_equal(
+            ml.stressmodels["rch"].parameters, expected_sm_params
+        )
+
+        # initial < pmin (new initial and new pmin)
+        with pytest.raises(ValueError):
+            ml.set_parameter(param_name, initial=0.5, vary=False, pmin=1.0)
+        pd.testing.assert_frame_equal(ml.parameters, expected_params)
+        pd.testing.assert_frame_equal(
+            ml.stressmodels["rch"].parameters, expected_sm_params
+        )
+
+        # initial < new pmin (existing initial)
+        with pytest.raises(ValueError):
+            ml.set_parameter(param_name, pmin=20.0)
+        pd.testing.assert_frame_equal(ml.parameters, expected_params)
+        pd.testing.assert_frame_equal(
+            ml.stressmodels["rch"].parameters, expected_sm_params
+        )
+
+        # initial > new pmax (existing initial)
+        with pytest.raises(ValueError):
+            ml.set_parameter(param_name, pmax=5.0)
+        pd.testing.assert_frame_equal(ml.parameters, expected_params)
+        pd.testing.assert_frame_equal(
+            ml.stressmodels["rch"].parameters, expected_sm_params
+        )
+
+        # Model remains in a valid, solvable state
+        ml.solve(report=False)
+        assert ml.parameters["optimal"].notna().all()
+
     def test_invalid_solve_parameters(self) -> None:
         """Test handling of invalid solve parameters."""
         dates = pd.date_range("2000", "2001", freq="D")
