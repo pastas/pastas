@@ -6,7 +6,7 @@ These likelihood functions are used in conjunction with Bayesian approaches
 
 from abc import ABC, abstractmethod
 
-from numpy import log, pi
+from numpy import asarray, log, pi
 from pandas import DataFrame
 
 from ...typing import ArrayLike
@@ -138,6 +138,7 @@ class GaussianLikelihood(LikelihoodBase):
             Log-likelihood
 
         """
+        res = asarray(res)
         var = p[-1]
         N = len(res)
         ln = -0.5 * N * log(2 * pi * var) + sum(-(res**2) / (2 * var))
@@ -223,6 +224,7 @@ class GaussianLikelihoodAr1(LikelihoodBase):
             Log-likelihood.
 
         """
+        res = asarray(res)
         var = p[-2]
         phi = p[-1]
         N = len(res)
