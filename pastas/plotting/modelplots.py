@@ -141,6 +141,8 @@ class Plotting:
         stderr: bool = False,
         max_plot_gap: Timedelta | float = np.inf,
         return_dict: bool = False,
+        markersize: float | None = None,
+        linewidth: float | None = None,
         **kwargs,
     ) -> dict[str, Axes] | list[Axes]:
         """Plot the results of the model in a mosaic plot.
@@ -168,7 +170,7 @@ class Plotting:
         return_warmup: bool, optional
             Show, not return, the warmup-period. Default is False.
         add_ylabels: bool, optional
-            Add ylabels to the subplots. Default is False.
+            Add ylabels to the subplots. Default is True.
         block_or_step: {"block", "step"}, optional
             Plot the block- or step-response on the right. Default is 'step'.
         stderr : bool, optional
@@ -180,6 +182,12 @@ class Plotting:
         return_dict: bool, optional
             If True, a dictionary with the axes is returned. If False, a list of
             axes is returned. Default is False.
+        markersize: float | None, optional
+            Size of the markers of the observations in the plot. Default is None,
+            which means the default matplotlib marker size (6) is used.
+        linewidth: float | None, optional
+            Line width of the lines in the plot. Default is None,
+            which means the default matplotlib line width (1.5) is used.
         **kwargs: dict, optional
             Optional arguments, passed on to the matplotlib.pyplot.figure method.
 
@@ -296,7 +304,13 @@ class Plotting:
 
         # plot observations and simulation
         axd["sim"].plot(
-            o.index, o.values, linestyle="", marker=".", color="k", label=o.name
+            o.index,
+            o.values,
+            linestyle="",
+            marker=".",
+            color="k",
+            label=o.name,
+            markersize=markersize,
         )
         if not o_nu.empty:
             axd["sim"].plot(
@@ -307,23 +321,33 @@ class Plotting:
                 color="grey",
                 label="",
                 zorder=-1,
+                markersize=markersize,
             )
         axd["sim"].plot(
             sim.index,
             sim.values,
             label=f"{sim.name} ($R^2$={self.model.stats.rsq(tmin=tmin, tmax=tmax):.2%})",
+            linewidth=linewidth,
         )
         axd["sim"].legend(loc=(0, 1), ncol=2, frameon=False, numpoints=3)
         axd["sim"].set_ylim(bottom=ylims["sim"][0], top=ylims["sim"][1])
 
         # plot residuals (and noise if present)
-        _ = plot_series_with_gaps(res, ax=axd["res"], color="k", gap=max_plot_gap)
+        _ = plot_series_with_gaps(
+            res, ax=axd["res"], color="k", gap=max_plot_gap, linewidth=linewidth
+        )
         if self.model.noisemodel is not None:
             noise = self.model.noise(tmin=tmin, tmax=tmax)
             _ = plot_series_with_gaps(
-                noise, ax=axd["res"], color="C0", gap=max_plot_gap
+                noise,
+                ax=axd["res"],
+                color="C0",
+                gap=max_plot_gap,
+                linewidth=linewidth,
             )
-        axd["res"].axhline(0.0, color="k", linestyle="--", zorder=0)
+        axd["res"].axhline(
+            0.0, color="k", linestyle="--", linewidth=linewidth, zorder=0
+        )
         axd["res"].legend(loc=(0, 1), ncol=2, frameon=False)
 
         # plot the contributions and responses of the stressmodels
@@ -333,6 +357,7 @@ class Plotting:
                 contribs[con_key].index,
                 contribs[con_key].values,
                 label=contribs[con_key].name,
+                linewidth=linewidth,
             )
             if not split_contributions:
                 title = [stress.name for stress in sm.stresses]
@@ -355,6 +380,7 @@ class Plotting:
                     if split_contributions
                     else ("all" if all_responses else None)
                 ),
+                linewidth=linewidth,
             )
 
         # share x-axes of simulation, residuals and contributions
@@ -415,6 +441,7 @@ class Plotting:
         block_or_step: Literal["step", "block"],
         ax: Axes,
         istress: int | None = None,
+        **kwargs,
     ):
         """Plot the response of a Stressmodel in the results-plot."""
         responses = self.model._get_response(
@@ -452,6 +479,7 @@ class Plotting:
                     response.values,
                     label=label,
                     color=ax._get_lines.get_next_color(),
+                    **kwargs,
                 )
                 ax.set_xlim(left=xlim_left, right=xlim_right)
         return ax
@@ -508,6 +536,8 @@ class Plotting:
         name: str | None = None,
         return_warmup: bool = False,
         min_ylim_diff: float | None = None,
+        markersize: float | None = 3,
+        linewidth: float | None = None,
         **kwargs,
     ) -> list[Axes]:
         """Plot the decomposition of a time-series in the different stresses.
@@ -535,6 +565,11 @@ class Plotting:
             Show the warmup-period. Default is false.
         min_ylim_diff: float, optional
             Float with the difference in the ylimits. Default is None
+        markersize: float | None, optional
+            Size of the markers of the observations in the plot. Default is 3.
+        linewidth: float | None, optional
+            Line width of the lines in the plot. Default is None,
+            which means the default matplotlib line width (1.5) is used.
         **kwargs: dict, optional
             Optional arguments, passed on to the matplotlib.pyplot.subplots method.
 
@@ -631,7 +666,7 @@ class Plotting:
                 marker=".",
                 color="0.5",
                 label="",
-                markersize=2,
+                markersize=markersize,
                 ax=axes[0],
                 x_compat=True,
             )
@@ -640,7 +675,7 @@ class Plotting:
             marker=".",
             color="k",
             label=o_label,
-            markersize=3,
+            markersize=markersize,
             ax=axes[0],
             x_compat=True,
         )
@@ -666,7 +701,7 @@ class Plotting:
         # plot the influence of the stresses
         for i, contrib in enumerate(contribs):
             ax = axes[i + 1]
-            contrib.plot(ax=ax, x_compat=True)
+            contrib.plot(ax=ax, x_compat=True, linewidth=linewidth)
             if set_axes_properties:
                 if ytick_base:
                     # set the ytick-spacing equal to the top graph
@@ -1082,6 +1117,8 @@ class Plotting:
             Add legend to the stacked plot.
         stacklegend_kws : dict, optional
             dict with keyword arguments for stackplot legend
+        kwargs : dict, optional
+            Additional keyword arguments passed to the results function.
 
 
         Returns
