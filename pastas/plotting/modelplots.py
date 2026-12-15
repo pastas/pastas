@@ -681,7 +681,8 @@ class Plotting:
         )
 
         r2 = self.model.stats.rsq(tmin=tmin, tmax=tmax)
-        sim.plot(ax=axes[0], x_compat=True, label=f"{sim.name} ($R^2$={r2:.2%})")
+        s_label = f"{sim.name} ($R^2$={r2:.2%})"
+        sim.plot(ax=axes[0], x_compat=True, label=s_label, linewidth=linewidth)
         if set_axes_properties:
             axes[0].set_ylim(ylims[0])
         axes[0].grid(True)
