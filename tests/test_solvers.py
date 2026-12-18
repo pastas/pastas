@@ -46,8 +46,10 @@ def test_misfit_uses_sqrt_weights(ml_recharge: ps.Model) -> None:
     weights.iloc[::5] = 0.25
 
     misfit = ps.objective.misfit(model=ml_recharge, p=p, noise=False, weights=weights)
-    expected = (residuals * weights).values
+    expected = residuals * weights
 
+    assert isinstance(misfit, pd.Series)
+    assert misfit.index.equals(residuals.index)
     np.testing.assert_allclose(misfit, expected)
 
 

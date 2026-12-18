@@ -21,6 +21,9 @@ def misfit(
     """
     Shared objective function for solvers to calculate residuals or noise.
 
+    .. deprecated:: 2.1.0
+        The returned value is now a pandas Series, not a numpy Array.
+
     Parameters
     ----------
     model: object
@@ -35,10 +38,11 @@ def misfit(
         Function to call after each iteration.
     returnseparate: bool, optional
         If True, returns residuals, noise, and noise weights separately.
+        Deprecated since version 2.1.0.
 
     Returns
     -------
-    np.ndarray or tuple[np.ndarray, np.ndarray, np.ndarray]
+    pandas.Series or tuple[pandas.Series, pandas.Series, pandas.Series]
         The calculated residuals or noise, optionally with separate components.
     """
     # Get the residuals or the noise
@@ -58,10 +62,8 @@ def misfit(
 
     # Return separate components if requested
     if returnseparate:
-        return (
-            res,
-            model.noise(p=p, res=res),
-            model._noise_weights(p=p, res=res),
-        )
+        noise_weights = Series(model._noise_weights(p=p, res=res), index=res.index)
+        noise_values = model.noise(p=p, res=res)
+        return res, noise_values, noise_weights
 
     return res
