@@ -775,11 +775,7 @@ class LeastSquares(LeastSquaresBase):
         par = np.array(initial, copy=True, dtype=np.asarray(p).dtype)
         par[vary] = p
         return misfit(
-            model=self.model,
-            p=par,
-            noise=noise,
-            weights=weights,
-            callback=callback,
+            model=self.model, p=par, noise=noise, weights=weights, callback=callback
         )
 
     def solve(
@@ -1216,6 +1212,7 @@ class Lmfit(LeastSquaresBase):
             noise=noise,
             weights=weights,
             callback=None,
+            returnseparate=False,
         )
 
     def fit_report(
