@@ -780,8 +780,7 @@ class LeastSquares(LeastSquaresBase):
             noise=noise,
             weights=weights,
             callback=callback,
-            returnseparate=False,
-        ).to_numpy(copy=True)
+        )
 
     def solve(
         self,
@@ -1217,8 +1216,7 @@ class Lmfit(LeastSquaresBase):
             noise=noise,
             weights=weights,
             callback=None,
-            returnseparate=False,
-        ).to_numpy(copy=True)
+        )
 
     def fit_report(
         self,
