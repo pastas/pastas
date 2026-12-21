@@ -6,6 +6,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 from scipy.optimize._numdiff import approx_derivative
 
 import pastas as ps
@@ -107,103 +108,81 @@ def test_emcee(ml_recharge: ps.Model) -> None:
         pytest.skip("emcee not installed, skipping test")
 
 
-def _capture_initial_state(monkeypatch: pytest.MonkeyPatch) -> dict:
-    """Capture the initial_state passed to emcee's EnsembleSampler.run_mcmc."""
-    import emcee
+def _initial_walker_positions(
+    calls: list[np.ndarray], vary: np.ndarray, nwalkers: int
+) -> np.ndarray:
+    """Extract the initial walker positions from solve callback calls.
 
-    captured: dict = {}
-    original = emcee.EnsembleSampler.run_mcmc
-
-    def spy(self, initial_state, *args, **kwargs):
-        captured["initial_state"] = np.array(initial_state, dtype=float)
-        return original(self, initial_state, *args, **kwargs)
-
-    monkeypatch.setattr(emcee.EnsembleSampler, "run_mcmc", spy)
-    return captured
+    emcee evaluates the log-probability at the initial walker positions before
+    taking the first step, and pastas invokes the solve callback on every
+    log-probability evaluation. The first `nwalkers` callback calls therefore
+    contain the initial positions of the walkers (in walker order) as full
+    parameter vectors.
+    """
+    return np.array([p[vary] for p in calls[:nwalkers]])
 
 
-def test_emcee_pinit_from_prior(
-    ml_recharge: ps.Model, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_emcee_pinit_from_prior(ml_emcee: ps.Model) -> None:
     """By default the walkers start at positions drawn from the parameter priors."""
-    try:
-        import emcee  # noqa: F401
-    except ImportError:
-        pytest.skip("emcee not installed, skipping test")
+    nwalkers = ml_emcee.solver.nwalkers
+    vary = ml_emcee.parameters.vary.to_numpy(dtype=bool)
+    ndim = int(vary.sum())
+    lb = ml_emcee.parameters.pmin.to_numpy(dtype=float)[vary]
+    ub = ml_emcee.parameters.pmax.to_numpy(dtype=float)[vary]
 
-    captured = _capture_initial_state(monkeypatch)
-    nwalkers = 10
-    ps.solver.Emcee(model=ml_recharge, nwalkers=nwalkers, nsteps=2, progress_bar=False)
-    ml_recharge.set_parameter("constant_d", pmin=26, pmax=29.0)
-    for name in ml_recharge.parameters.index:
-        ml_recharge.set_parameter(name, dist="uniform")
+    # Positions expected from draws of the uniform priors under the same seed.
     np.random.seed(42)
-    ml_recharge.solve(report=False, initial=False)
+    expected = np.column_stack(
+        [stats.uniform(loc=l, scale=u - l).rvs(size=nwalkers) for l, u in zip(lb, ub)]
+    )
 
-    pinit = captured["initial_state"]
-    vary = ml_recharge.parameters.vary.to_numpy(dtype=bool)
-    ndim = int(vary.sum())
-    lb = ml_recharge.parameters.pmin.to_numpy(dtype=float)[vary]
-    ub = ml_recharge.parameters.pmax.to_numpy(dtype=float)[vary]
-    initial = ml_recharge.parameters.initial.to_numpy(dtype=float)[vary]
+    calls: list[np.ndarray] = []
+    np.random.seed(42)
+    ml_emcee.solve(report=False, initial=False, callback=calls.append)
+
+    pinit = _initial_walker_positions(calls, vary, nwalkers)
     assert pinit.shape == (nwalkers, ndim)
-    # drawn within the bounds (rejection sampling of the priors)
-    assert np.all(pinit >= lb) and np.all(pinit <= ub)
-    # drawn from the uniform priors: spread over the bounds, not a 1e-2 ball
-    # around the initial values
-    assert np.all(np.ptp(pinit, axis=0) > 0.5 * (ub - lb))
-    assert np.any(np.abs(pinit - initial) > 1e-2 * np.abs(initial) + 1e-12)
+    # exact match with the prior draws: within the bounds and spread over them,
+    # not a small ball around the initial parameter values
+    np.testing.assert_allclose(pinit, expected)
 
 
-def test_emcee_pinit_override(
-    ml_recharge: ps.Model, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_emcee_pinit_override(ml_emcee: ps.Model) -> None:
     """A manually provided pinit is used as the starting positions of the walkers."""
-    try:
-        import emcee  # noqa: F401
-    except ImportError:
-        pytest.skip("emcee not installed, skipping test")
-
-    captured = _capture_initial_state(monkeypatch)
-    nwalkers = 10
-    ps.solver.Emcee(model=ml_recharge, nwalkers=nwalkers, nsteps=2, progress_bar=False)
-    ml_recharge.set_parameter("constant_d", pmin=26, pmax=29.0)
-    for name in ml_recharge.parameters.index:
-        ml_recharge.set_parameter(name, dist="uniform")
-    vary = ml_recharge.parameters.vary.to_numpy(dtype=bool)
+    nwalkers = ml_emcee.solver.nwalkers
+    vary = ml_emcee.parameters.vary.to_numpy(dtype=bool)
     ndim = int(vary.sum())
-    lb = ml_recharge.parameters.pmin.to_numpy(dtype=float)[vary]
-    ub = ml_recharge.parameters.pmax.to_numpy(dtype=float)[vary]
-    rng = np.random.default_rng(42)
-    pinit = rng.uniform(lb, ub, size=(nwalkers, ndim))
+    lb = ml_emcee.parameters.pmin.to_numpy(dtype=float)[vary]
+    ub = ml_emcee.parameters.pmax.to_numpy(dtype=float)[vary]
+    pinit = np.random.default_rng(42).uniform(lb, ub, size=(nwalkers, ndim))
 
-    # passed at solve time
-    ml_recharge.solve(report=False, initial=False, pinit=pinit)
-    np.testing.assert_allclose(captured["initial_state"], pinit)
+    calls: list[np.ndarray] = []
+    ml_emcee.solve(report=False, initial=False, pinit=pinit, callback=calls.append)
+
+    starts = _initial_walker_positions(calls, vary, nwalkers)
+    np.testing.assert_allclose(starts, pinit)
 
 
-def test_emcee_pinit_invalid(ml_recharge: ps.Model) -> None:
-    """A pinit with the wrong shape or outside the bounds raises a ValueError."""
-    try:
-        import emcee  # noqa: F401
-    except ImportError:
-        pytest.skip("emcee not installed, skipping test")
-
-    ps.solver.Emcee(model=ml_recharge, nwalkers=10, nsteps=1, progress_bar=False)
-    ml_recharge.set_parameter("constant_d", pmin=26, pmax=29.0)
-    for name in ml_recharge.parameters.index:
-        ml_recharge.set_parameter(name, dist="uniform")
-    vary = ml_recharge.parameters.vary.to_numpy(dtype=bool)
-    ndim = int(vary.sum())
+def test_emcee_pinit_invalid_shape(ml_emcee: ps.Model) -> None:
+    """A pinit with the wrong shape raises a ValueError."""
+    nwalkers = ml_emcee.solver.nwalkers
+    ndim = int(ml_emcee.parameters.vary.sum())
 
     with pytest.raises(ValueError, match="pinit has shape"):
-        ml_recharge.solve(report=False, initial=False, pinit=np.zeros((10, ndim + 1)))
+        ml_emcee.solve(
+            report=False, initial=False, pinit=np.zeros((nwalkers, ndim + 1))
+        )
 
-    ps.solver.Emcee(model=ml_recharge, nwalkers=10, nsteps=1, progress_bar=False)
-    ub = ml_recharge.parameters.pmax.to_numpy(dtype=float)[vary]
-    pinit = np.tile(ub[None, :] + 1.0, (10, 1))
+
+def test_emcee_pinit_outside_bounds(ml_emcee: ps.Model) -> None:
+    """A pinit with walker positions outside the bounds raises a ValueError."""
+    nwalkers = ml_emcee.solver.nwalkers
+    vary = ml_emcee.parameters.vary.to_numpy(dtype=bool)
+    ub = ml_emcee.parameters.pmax.to_numpy(dtype=float)[vary]
+    pinit = np.tile(ub[None, :] + 1.0, (nwalkers, 1))
+
     with pytest.raises(ValueError, match="outside the parameter bounds"):
-        ml_recharge.solve(report=False, initial=False, pinit=pinit)
+        ml_emcee.solve(report=False, initial=False, pinit=pinit)
 
 
 class TestOptionalSolvers:
