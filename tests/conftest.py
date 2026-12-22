@@ -105,6 +105,25 @@ def ml_recharge(head: pd.Series, prec: pd.Series, evap: pd.Series) -> ps.Model:
 
 
 @pytest.fixture
+def ml_emcee(ml_recharge: ps.Model) -> ps.Model:
+    """Return a recharge model with an Emcee solver and uniform priors.
+
+    The solver is added first, because adding a solver rebuilds the model
+    parameters DataFrame; only then are finite bounds set on constant_d and
+    uniform prior distributions on all parameters. Skips the test if emcee is
+    not installed.
+    """
+    pytest.importorskip("emcee")
+    ps.solver.Emcee(
+        model=ml_recharge, nwalkers=10, nsteps=2, progress_bar=False, parallel=False
+    )
+    ml_recharge.set_parameter("constant_d", pmin=26, pmax=29.0)
+    for name in ml_recharge.parameters.index:
+        ml_recharge.set_parameter(name, dist="uniform")
+    return ml_recharge
+
+
+@pytest.fixture
 def ml_with_interpolation(
     head: pd.Series, prec: pd.Series, evap: pd.Series
 ) -> ps.Model:
