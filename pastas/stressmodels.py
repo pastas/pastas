@@ -14,6 +14,7 @@ Add a stress model to a Pastas model::
 from abc import ABC, abstractmethod
 from collections import namedtuple
 from collections.abc import Iterable
+from hashlib import blake2b
 from inspect import isclass
 from logging import getLogger
 from typing import Any, Literal
@@ -30,6 +31,7 @@ from pastas.typing import (
     StressSettingsDict,
 )
 
+from ._options import options
 from .decorators import (
     check_argument_model,
     conditional_cachedmethod,
@@ -83,6 +85,8 @@ class StressModelBase(ABC):
         The DataFrame containing the parameters.
 
     """
+
+    _requires_base_sim: bool = False
 
     def __init__(
         self,
@@ -2472,13 +2476,18 @@ class TarsoModel(RechargeModel):
     two regimes which are separated by a threshold. This model method can be used to
     simulate a groundwater system where the groundwater head reaches the surface or
     drainage level in wet conditions. TarsoModel uses two drainage levels, with two
-    exponential response functions. When the simulation reaches the second drainage
-    level, the second response function becomes active. Because of its structure,
-    TarsoModel cannot be combined with other stress models, a constant or a transform.
-    TarsoModel inherits from RechargeModel. Only parameters specific to the child
-    class are named above.
+    exponential response functions. The base drainage level (``d0``) is taken from
+    the model's constant (``constant_d``; or 0.0 if the model has no constant). When
+    the total simulated head (base simulation from the constant and any other stress
+    models plus the TarsoModel contribution) reaches the upper drainage level
+    ``d1``, the second response function becomes active. TarsoModel can be combined
+    with other stress models, a constant, or a transform, but only one TarsoModel
+    can be added to a model. TarsoModel inherits from RechargeModel. Only parameters
+    specific to the child class are named above.
 
     """
+
+    _requires_base_sim: bool = True
 
     @check_argument_model
     def __init__(
@@ -2522,9 +2531,6 @@ class TarsoModel(RechargeModel):
             **kwargs,
         )
 
-        if self.model is not None:
-            self.model._add_stressmodel(self)
-
     @property
     def nsplit(self) -> int:
         """Number of time series the contribution can be split in."""
@@ -2532,19 +2538,8 @@ class TarsoModel(RechargeModel):
 
     def set_init_parameters(self) -> None:
         """Set the initial parameters (back) to their default values."""
-        # parameters for the first drainage level
+        # parameters for the first drainage level (d0 comes from model.constant)
         p0 = self.rfunc.get_init_parameters(self.name)
-        initial = self.dmin + 0.5 * (self.dmax - self.dmin)
-        pd0 = Series(
-            {
-                "initial": initial,
-                "pmin": np.nan,
-                "pmax": np.nan,
-                "vary": True,
-                "name": self.name,
-            }
-        )
-        p0.loc[f"{self.name}_d"] = pd0
         p0.index = [f"{x}0" for x in p0.index]
 
         # parameters for the second drainage level
@@ -2576,18 +2571,77 @@ class TarsoModel(RechargeModel):
         freq=None,
         dt: float = 1.0,
         istress: int | None = None,
+        base: float | ArrayLike | None = None,
     ) -> Series:
-        """Simulate the stressmodel's contribution."""
+        """Simulate the stressmodel's contribution.
+
+        Parameters
+        ----------
+        p : array_like, optional
+            Array with parameter values ``[A0, a0, A1, a1, d1, *recharge_params]``.
+        tmin : pandas.Timestamp or str, optional
+            Start date of the simulation period.
+        tmax : pandas.Timestamp or str, optional
+            End date of the simulation period.
+        freq : str, optional
+            Frequency of the simulation.
+        dt : float, optional
+            Time step in days. Default is 1.0.
+        istress : int, optional
+            Not used for TarsoModel.
+        base : float or array_like, optional
+            Base simulation (model constant plus contributions of all other
+            stressmodels) on which the upper drainage threshold ``d1`` is evaluated.
+            If None, a base of 0.0 is used.
+
+        Returns
+        -------
+        sim : pandas.Series
+            Simulated contribution of the TarsoModel (relative to ``base``).
+        """
+        p_tuple = tuple(p)
+        if base is not None and not np.isscalar(base):
+            base_arr = np.ascontiguousarray(base)
+            base_key: Any = (
+                base_arr.dtype,
+                base_arr.shape,
+                blake2b(base_arr.view(np.uint8), digest_size=16).digest(),
+            )
+        else:
+            base_arr = base
+            base_key = base
+
+        if options.cache and self._cache is not None:
+            key = (p_tuple, tmin, tmax, freq, dt, istress, base_key)
+            try:
+                return self._cache[key]
+            except KeyError:
+                pass
+            result = self._simulate(
+                p=p_tuple,
+                tmin=tmin,
+                tmax=tmax,
+                freq=freq,
+                dt=dt,
+                istress=istress,
+                base=base_arr,
+            )
+            try:
+                self._cache[key] = result
+            except ValueError:
+                pass
+            return result
+
         return self._simulate(
-            p=tuple(p),
+            p=p_tuple,
             tmin=tmin,
             tmax=tmax,
             freq=freq,
             dt=dt,
             istress=istress,
+            base=base_arr,
         )
 
-    @conditional_cachedmethod(lambda self: self._cache)
     def _simulate(
         self,
         p: tuple | None = None,
@@ -2596,81 +2650,107 @@ class TarsoModel(RechargeModel):
         freq: str | None = None,
         dt: float = 1.0,
         istress: int | None = None,
+        base: float | ArrayLike | None = None,
     ) -> Series:
         _ = istress  # istress is not used for TarsoModel
         stress = self.get_stress(p=p, tmin=tmin, tmax=tmax, freq=freq)
-        h = self.tarso(p[: -self.recharge.nparam], stress.to_numpy(), dt)
+        r = stress.to_numpy()
+        if base is None:
+            base_arr = None
+        elif np.isscalar(base):
+            base_arr = np.full(len(r), base)
+        else:
+            base_arr = np.asarray(base)
+            if len(base_arr) != len(r):
+                msg = (
+                    f"Length of base ({len(base_arr)}) does not match "
+                    f"length of stress ({len(r)})."
+                )
+                raise ValueError(msg)
+        h = self.tarso(p[: -self.recharge.nparam], r, dt, base_arr)
         sim = Series(h, name=self.name, index=stress.index)
         return sim
 
     @staticmethod
     def _check_stressmodel_compatibility(model: Model) -> None:
-        """Check if no other stressmodels, a constants or a transform is used."""
-        msg = (
-            "A TarsoModel cannot be combined with %s. Either remove the TarsoModel or "
-            "the %s."
-        )
-        if len(model.stressmodels) > 1:
-            logger.warning(msg, "other stressmodels", "stressmodels")
-        if model.constant is not None:
-            logger.warning(msg, "a constant", "constant")
-        if model.transform is not None:
-            logger.warning(msg, "a transform", "transform")
+        """Check compatibility of TarsoModel with other model components."""
+        n_tarso = sum(isinstance(sm, TarsoModel) for sm in model.stressmodels.values())
+        if n_tarso > 1:
+            msg = "Only one TarsoModel can be added to a Model."
+            logger.error(msg)
+            raise ValueError(msg)
+        if model.constant is None:
+            logger.warning(
+                "TarsoModel now uses the model's constant as the base drainage level "
+                "(d0), but no constant is present in the model (d0=0.0 will be used). "
+                "Create the model with constant=True or add a Constant."
+            )
 
     @staticmethod
     @njit
-    def tarso(p: ArrayLike, r: ArrayLike, dt: float) -> ArrayLike:
-        """Compute the head.
+    def tarso(
+        p: ArrayLike,
+        r: ArrayLike,
+        dt: float,
+        base: ArrayLike | None = None,
+    ) -> ArrayLike:
+        """Compute the TarsoModel contribution relative to ``base``.
 
-        Based on exponential decay of the previous timestep and
-        recharge, using two thresholds.
+        Based on exponential decay of the previous timestep and recharge, using two
+        drainage regimes separated by threshold ``d1`` evaluated on ``base + u``.
         """
-        A0, a0, d0, A1, a1, d1 = p
-        dtype = np.asarray(A0 + a0 + d0 + A1 + a1 + d1).dtype
+        A0, a0, A1, a1, d1 = p
+        if base is None:
+            zero = (A0 + a0 + A1 + a1 + d1 + r[0]) * 0.0
+        else:
+            zero = (A0 + a0 + A1 + a1 + d1 + base[0] + r[0]) * 0.0
+        dtype = np.asarray(zero).dtype
 
         # calculate physical meaning of these parameters
-        S0 = a0 / A0
         c0 = A0
-
         S1 = a1 / A1
         c1 = A1
 
         # calculate effective parameters for the top level
-        c_e = 1 / ((1 / c0) + (1 / c1))
-        d_e = (c1 / (c0 + c1)) * d0 + (c0 / (c0 + c1)) * d1
+        c_e = 1.0 / ((1.0 / c0) + (1.0 / c1))
         a_e = S1 * c_e
+        c_ratio = c0 / (c0 + c1)
 
-        h = np.empty(len(r), dtype=dtype)
+        u = np.empty(len(r), dtype=dtype)
         for i in range(len(r)):
+            d1_i = d1 if base is None else d1 - base[i]
+            u_e = c_ratio * d1_i
             if i == 0:
-                h0 = (d0 + d1) / 2
-                # Use .real for comparison to support complex-step differentiation
-                high = h0.real > d1.real
-                if high:
-                    S, a, c, d = S1, a_e, c_e, d_e
-                else:
-                    S, a, c, d = S0, a0, c0, d0
+                u0 = 0.5 * d1_i
             else:
-                h0 = h[i - 1]
-            exp_a = np.exp(-dt / a)
-            h[i] = (h0 - d) * exp_a + r[i] * c * (1 - exp_a) + d
+                u0 = u[i - 1]
+
             # Use .real for comparison to support complex-step differentiation
-            newhigh = h[i].real > d1.real
+            high = u0.real > d1_i.real
+            if high:
+                a, c, ud = a_e, c_e, u_e
+            else:
+                a, c, ud = a0, c0, zero
+
+            exp_a = np.exp(-dt / a)
+            u[i] = (u0 - ud) * exp_a + r[i] * c * (1.0 - exp_a) + ud
+
+            # Use .real for comparison to support complex-step differentiation
+            newhigh = u[i].real > d1_i.real
             if high != newhigh:
                 # calculate time until d1 is reached
-                dtdr = -S * c * np.log((d1 - d - r[i] * c) / (h0 - d - r[i] * c))
+                dtdr = -a * np.log((d1_i - ud - r[i] * c) / (u0 - ud - r[i] * c))
                 if dtdr.real > dt:
                     raise ValueError("TarsoModel: dtdr > dt")
                 # change parameters
-                high = newhigh
-                if high:
-                    S, a, c, d = S1, a_e, c_e, d_e
+                if newhigh:
+                    a, c, ud = a_e, c_e, u_e
                 else:
-                    S, a, c, d = S0, a0, c0, d0
+                    a, c, ud = a0, c0, zero
                 # calculate new level after reaching d1
                 exp_a = np.exp(-(dt - dtdr) / a)
-                h[i] = (d1 - d) * exp_a + r[i] * c * (1 - exp_a) + d
-        return h
+                u[i] = (d1_i - ud) * exp_a + r[i] * c * (1.0 - exp_a) + ud
+        return u
 
     def _get_responses(
         self,
@@ -2687,7 +2767,7 @@ class TarsoModel(RechargeModel):
             String indicating whether to compute the block or step response.
             Default is "step".
         p : array_like
-            Array with parameter values ``[A0, a0, d0, A1, a1, d1, delt]``.
+            Array with parameter values ``[A0, a0, A1, a1, d1, *recharge_params]``.
             See Model.get_parameters() for more info.
         dt : float
             Timestep for the response function.
@@ -2702,7 +2782,7 @@ class TarsoModel(RechargeModel):
             ``istress`` is None or "all", or a Series for a single index.
 
         """
-        A0, a0, _, A1, a1, _, _ = p
+        A0, a0, A1, a1 = p[:4]
         resp_fcn = getattr(self.rfunc, block_or_step)
 
         response0 = resp_fcn(p=[A0, a0], dt=dt)

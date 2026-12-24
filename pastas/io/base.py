@@ -110,15 +110,37 @@ def _load_model(data: dict) -> Model:
     if "file_info" in data:
         ml.file_info.update(data["file_info"])
 
+    # Copy parameters from file to avoid modifying the original data when renaming parameters
+    file_parameters = data["parameters"].copy()
+
+    # Migrate legacy TarsoModel d0 parameter to model constant
+    for name, smdata in data["stressmodels"].items():
+        if smdata.get("class") == "TarsoModel":
+            old_d0 = f"{name}_d0"
+            if old_d0 in file_parameters.index:
+                if ml.constant is None:
+                    ps.Constant(
+                        model=ml,
+                        initial=file_parameters.at[old_d0, "initial"],
+                    )
+                const_param = f"{ml.constant.name}_d"
+                if const_param not in file_parameters.index:
+                    logger.warning(
+                        "Migrating parameter %s of TarsoModel to model constant %s.",
+                        old_d0,
+                        const_param,
+                    )
+                    file_parameters = file_parameters.rename(
+                        index={old_d0: const_param}
+                    )
+                    file_parameters.at[const_param, "name"] = ml.constant.name
+
     # Add stressmodels
     rfunc_one_sm_names = []
     for name, smdata in data["stressmodels"].items():
         sm = _load_stressmodel(smdata, model=ml)
         if sm.rfunc is not None and sm.rfunc._name == "One":
             rfunc_one_sm_names.append(name)
-
-    # Copy parameters from file to avoid modifying the original data when renaming parameters
-    file_parameters = data["parameters"].copy()
 
     # Add transform
     if "transform" in data:
