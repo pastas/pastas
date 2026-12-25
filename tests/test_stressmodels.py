@@ -417,6 +417,36 @@ class TestWellModel:
             in str(e.value).lower()
         )
 
+    def test_init_non_identifier_stress_names(self) -> None:
+        """Stress names need not be valid Python identifiers.
+
+        Regression test: names such as "10_well" or "well-2" used to
+        raise ValueError from namedtuple in the stresses property.
+        """
+        well_a = self.well1.rename("10_well")
+        well_b = self.well2.rename("well-2")
+        wm = WellModel(
+            model=_component_model(self.well1.index),
+            stress=[well_a, well_b, self.well3],
+            name="wells_non_identifier",
+            distances=self.distances,
+            sort_wells=False,
+        )
+        # Original names are preserved on the stresses and distances.
+        assert [stress.name for stress in wm.stresses] == [
+            "10_well",
+            "well-2",
+            "well3",
+        ]
+        assert list(wm.distances.index) == ["10_well", "well-2", "well3"]
+        # Valid identifier names remain accessible as attributes.
+        assert wm.stresses.well3.name == "well3"
+        # Simulation and stress retrieval work with these names.
+        sim = wm.simulate(p=wm.parameters.initial.values, istress=0)
+        assert sim.name == "10_well"
+        assert len(sim) == len(self.well1)
+        assert list(wm.get_stress().columns) == ["10_well", "well-2", "well3"]
+
     def test_get_distances(self) -> None:
         """Test get_distances method."""
         wm = WellModel(
