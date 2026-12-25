@@ -1422,7 +1422,11 @@ class WellModel(StressModelBase):
         # define here because namedtuple is dynamically created based
         # on the stress names. Cannot be stored in object to avoid issues
         # with pickling.
-        nt = namedtuple("StressModelTuple", [s.name for s in self._stress])
+        # rename=True: stress names are user labels (e.g. "10_well") and
+        # need not be valid identifiers. Invalid field names are renamed
+        # positionally (_0, _1, ...); the original names stay available
+        # on each TimeSeries and in the distances index.
+        nt = namedtuple("StressModelTuple", [s.name for s in self._stress], rename=True)
         return nt(*self._stress)
 
     @property
