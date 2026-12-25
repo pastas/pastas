@@ -1098,13 +1098,20 @@ class Plotting:
             if sm.stresses and (sm._name == "WellModel"):
                 if stackcolors is None:
                     stackcolors_ = {
-                        wnam: f"C{i + 1}" for i, wnam in enumerate(sm.stresses._fields)
+                        wnam: f"C{i + 1}"
+                        for i, wnam in enumerate(stress.name for stress in sm.stresses)
                     }
                     stackcolors_[sm_name] = (
                         "C0"  # add backup for single-stress WellModels
                     )
                 elif isinstance(stackcolors, (list, tuple)):
-                    stackcolors_ = dict(zip(sm.stresses._fields, stackcolors))
+                    stackcolors_ = dict(
+                        zip(
+                            (stress.name for stress in sm.stresses),
+                            stackcolors,
+                            strict=False,
+                        )
+                    )
                 else:
                     stackcolors_ = stackcolors
                 if sm.nsplit > 1:
