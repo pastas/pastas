@@ -171,23 +171,57 @@ def test_acf_options_numba_toggle_parity() -> None:
         ps.options.numba = orig_opt
 
 
-def test_ccf_unsorted_timestamps_fallback() -> None:
-    """Verify unsorted timestamps safely fall back without wrong results."""
-    lags = np.array([0.0, 1.0, 2.0])
-    t_x = np.array([2.0, 0.0, 3.0, 1.0])
-    t_y = np.array([2.0, 0.0, 3.0, 1.0])
-    x = np.array([1.0, -1.0, 0.5, 0.2])
-    y = x.copy()
+def test_ccf_unsorted_series_matches_sorted() -> None:
+    """Verify unsorted series are sorted automatically and match sorted results."""
+    rng = np.random.default_rng(7)
+    idx_x = pd.Timestamp("2020-01-01") + pd.to_timedelta(
+        np.cumsum(rng.integers(12, 48, size=100)), unit="h"
+    )
+    idx_y = pd.Timestamp("2020-01-01") + pd.to_timedelta(
+        np.cumsum(rng.integers(12, 48, size=100)), unit="h"
+    )
+    sx = pd.Series(rng.normal(0, 1, size=100), index=idx_x)
+    sy = pd.Series(rng.normal(0, 1, size=100), index=idx_y)
 
-    c_r_nb, b_r_nb = _compute_ccf_rectangle_numba.py_func(lags, t_x, x, t_y, y, 0.5)
-    c_r_np, b_r_np = _compute_ccf_rectangle(lags, t_x, x, t_y, y, 0.5)
-    assert_allclose(c_r_nb, c_r_np, equal_nan=True)
-    assert_allclose(b_r_nb, b_r_np)
+    sx_unsorted = sx.sample(frac=1.0, random_state=1)
+    sy_unsorted = sy.sample(frac=1.0, random_state=2)
 
-    c_g_nb, b_g_nb = _compute_ccf_gaussian_numba.py_func(lags, t_x, x, t_y, y, 0.5)
-    c_g_np, b_g_np = _compute_ccf_gaussian(lags, t_x, x, t_y, y, 0.5)
-    assert_allclose(c_g_nb, c_g_np, equal_nan=True)
-    assert_allclose(b_g_nb, b_g_np)
+    # _preprocess sorts unsorted series identically to sorted input
+    x_s, t_s, dt_s = _preprocess(sx)
+    x_u, t_u, dt_u = _preprocess(sx_unsorted)
+    assert_allclose(x_u, x_s)
+    assert_allclose(t_u, t_s)
+    assert_allclose(dt_u, dt_s)
+
+    # Regular series that is shuffled still uses regular bin_method identically
+    reg_idx = pd.date_range("2020-01-01", periods=100, freq="D")
+    s_reg = pd.Series(rng.normal(0, 1, size=100), index=reg_idx)
+    s_reg_unsorted = s_reg.sample(frac=1.0, random_state=3)
+    pd.testing.assert_frame_equal(
+        ps.stats.acf(s_reg_unsorted, lags=20, bin_method="regular", full_output=True),
+        ps.stats.acf(s_reg, lags=20, bin_method="regular", full_output=True),
+    )
+
+    # Irregular series match for both gaussian and rectangle with numba True/False
+    orig_opt = ps.options.numba
+    try:
+        for use_numba in (True, False):
+            ps.options.numba = use_numba
+            for method in ("gaussian", "rectangle"):
+                res_sorted = ps.stats.ccf(
+                    sx, sy, lags=30, bin_method=method, min_obs=1, full_output=True
+                )
+                res_unsorted = ps.stats.ccf(
+                    sx_unsorted,
+                    sy_unsorted,
+                    lags=30,
+                    bin_method=method,
+                    min_obs=1,
+                    full_output=True,
+                )
+                pd.testing.assert_frame_equal(res_unsorted, res_sorted)
+    finally:
+        ps.options.numba = orig_opt
 
 
 def test_preprocess_preserves_all_timestamps_and_alignment() -> None:

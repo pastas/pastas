@@ -231,6 +231,12 @@ def ccf(
     if series_y is None:
         raise TypeError("ccf() missing required argument: 'series_y'")
 
+    # Ensure time series are sorted chronologically
+    if not series_x.index.is_monotonic_increasing:
+        series_x = series_x.sort_index()
+    if not series_y.index.is_monotonic_increasing:
+        series_y = series_y.sort_index()
+
     # Check if the time series have regular time steps
     if (
         not series_x.index.inferred_freq
@@ -324,6 +330,9 @@ def _preprocess(
     if series is None:
         raise TypeError("_preprocess() missing required argument: 'series'")
 
+    if not series.index.is_monotonic_increasing:
+        series = series.sort_index()
+
     x_idx = series.index.to_series().diff().dropna().to_numpy()
 
     dt = x_idx / Timedelta(1, "D")
@@ -347,90 +356,63 @@ def _compute_ccf_rectangle_numba(
     y: ArrayLike,
     bin_width: float = 0.5,
 ) -> tuple[ArrayLike, ArrayLike]:
-    """Compute the ccf using rectangular binning."""
+    """Compute the ccf using rectangular binning for sorted timestamps."""
     c = np.empty_like(lags)
     b = np.empty_like(lags)
     n = len(t_x)
 
-    is_sorted = True
-    for idx in range(1, n):
-        if t_x[idx] < t_x[idx - 1] or t_y[idx] < t_y[idx - 1]:
-            is_sorted = False
-            break
+    for k in prange(len(lags)):
+        cl = 0.0
+        b_sum = 0.0
+        lag_k = lags[k]
+        tol = 1e-12 * max(1.0, abs(lag_k) + bin_width)
+        bw_tol = bin_width + tol
+        i_pos = 0
+        i_neg = 0
+        for j in range(n):
+            yj = y[j]
+            t_yj = t_y[j]
 
-    if is_sorted:
-        for k in prange(len(lags)):
-            cl = 0.0
-            b_sum = 0.0
-            lag_k = lags[k]
-            tol = 1e-12 * max(1.0, abs(lag_k) + bin_width)
-            bw_tol = bin_width + tol
-            i_pos = 0
-            i_neg = 0
-            for j in range(n):
-                yj = y[j]
-                t_yj = t_y[j]
+            # Positive branch: t_x[i] >= t_yj and
+            # |t_x[i] - t_yj - lag_k| <= bin_width
+            p_low = t_yj + lag_k - bw_tol
+            if p_low < t_yj:
+                p_low = t_yj
+            p_high = t_yj + lag_k + bw_tol
+            if i_pos < j:
+                i_pos = j
+            while i_pos < n and t_x[i_pos] < p_low:
+                i_pos += 1
+            i = i_pos
+            while i < n and t_x[i] <= p_high:
+                if abs(abs(t_x[i] - t_yj) - lag_k) <= bin_width:
+                    cl += x[i] * yj
+                    b_sum += 1.0
+                i += 1
 
-                # Positive branch: t_x[i] >= t_yj and
-                # |t_x[i] - t_yj - lag_k| <= bin_width
-                p_low = t_yj + lag_k - bw_tol
-                if p_low < t_yj:
-                    p_low = t_yj
-                p_high = t_yj + lag_k + bw_tol
-                if i_pos < j:
-                    i_pos = j
-                while i_pos < n and t_x[i_pos] < p_low:
-                    i_pos += 1
-                i = i_pos
-                while i < n and t_x[i] <= p_high:
+            # Negative branch: t_x[i] < t_yj (only possible when t_x[j] < t_yj)
+            if t_x[j] < t_yj:
+                n_low = t_yj - lag_k - bw_tol
+                n_high = t_yj - lag_k + bw_tol
+                if n_high > t_yj:
+                    n_high = t_yj
+                if i_neg < j:
+                    i_neg = j
+                while i_neg < n and t_x[i_neg] < n_low:
+                    i_neg += 1
+                i = i_neg
+                while i < n and t_x[i] < t_yj and t_x[i] <= n_high:
                     if abs(abs(t_x[i] - t_yj) - lag_k) <= bin_width:
                         cl += x[i] * yj
                         b_sum += 1.0
                     i += 1
 
-                # Negative branch: t_x[i] < t_yj (only possible when t_x[j] < t_yj)
-                if t_x[j] < t_yj:
-                    n_low = t_yj - lag_k - bw_tol
-                    n_high = t_yj - lag_k + bw_tol
-                    if n_high > t_yj:
-                        n_high = t_yj
-                    if i_neg < j:
-                        i_neg = j
-                    while i_neg < n and t_x[i_neg] < n_low:
-                        i_neg += 1
-                    i = i_neg
-                    while i < n and t_x[i] < t_yj and t_x[i] <= n_high:
-                        if abs(abs(t_x[i] - t_yj) - lag_k) <= bin_width:
-                            cl += x[i] * yj
-                            b_sum += 1.0
-                        i += 1
-
-            if b_sum == 0.0:
-                c[k] = np.nan
-                b[k] = 1e-16  # Prevent division by zero error
-            else:
-                c[k] = cl / b_sum
-                b[k] = b_sum
-    else:
-        for k in prange(len(lags)):
-            cl = 0.0
-            b_sum = 0.0
-            lag_k = lags[k]
-            # traverse the lower diagonal of NxN matrix: np.dot(x.T, y)
-            for j in range(n):
-                yj = y[j]
-                t_yj = t_y[j]
-                for i in range(j, n):
-                    d = abs(t_x[i] - t_yj) - lag_k
-                    if abs(d) <= bin_width:
-                        cl += x[i] * yj
-                        b_sum += 1.0
-            if b_sum == 0.0:
-                c[k] = np.nan
-                b[k] = 1e-16  # Prevent division by zero error
-            else:
-                c[k] = cl / b_sum
-                b[k] = b_sum
+        if b_sum == 0.0:
+            c[k] = np.nan
+            b[k] = 1e-16  # Prevent division by zero error
+        else:
+            c[k] = cl / b_sum
+            b[k] = b_sum
     return c, b
 
 
@@ -443,7 +425,7 @@ def _compute_ccf_gaussian_numba(
     y: ArrayLike,
     bin_width: float = 0.5,
 ) -> tuple[ArrayLike, ArrayLike]:
-    """Compute the ccf using Gaussian kernel binning."""
+    """Compute the ccf using Gaussian kernel binning for sorted timestamps."""
     c = np.empty_like(lags)
     b = np.empty_like(lags)
     n = len(t_x)
@@ -452,62 +434,34 @@ def _compute_ccf_gaussian_numba(
     den2 = np.sqrt(2 * np.pi * bin_width)  # denominator 2
     six_den2 = 6 * den2  # six std. dev.
 
-    is_sorted = True
-    for idx in range(1, n):
-        if t_x[idx] < t_x[idx - 1] or t_y[idx] < t_y[idx - 1]:
-            is_sorted = False
-            break
-
-    if is_sorted:
-        for k in prange(len(lags)):
-            cl = 0.0
-            b_sum = 0.0
-            lag_k = lags[k]
-            i_start = 0
-            for j in range(n):
-                t_yj = t_y[j]
-                yj = y[j]
-                t_low = t_yj + lag_k - six_den2
-                t_high = t_yj + lag_k + six_den2
-                if i_start < j:
-                    i_start = j
-                while i_start < n and t_x[i_start] <= t_low:
-                    i_start += 1
-                i = i_start
-                while i < n and t_x[i] < t_high:
-                    dtlag = t_x[i] - t_yj - lag_k
-                    if abs(dtlag) < six_den2:
-                        d = np.exp(dtlag**2 / den1) / den2
-                        cl += x[i] * yj * d
-                        b_sum += d
-                    i += 1
-            if b_sum == 0.0:
-                c[k] = np.nan
-                b[k] = 1e-16  # Prevent division by zero error
-            else:
-                c[k] = cl / b_sum
-                b[k] = b_sum
-    else:
-        for k in prange(len(lags)):
-            cl = 0.0
-            b_sum = 0.0
-            lag_k = lags[k]
-            # traverse the lower diagonal of NxN matrix: np.dot(x.T, y)
-            for j in range(n):
-                t_yj = t_y[j]
-                yj = y[j]
-                for i in range(j, n):
-                    dtlag = t_x[i] - t_yj - lag_k
-                    if abs(dtlag) < six_den2:
-                        d = np.exp(dtlag**2 / den1) / den2
-                        cl += x[i] * yj * d
-                        b_sum += d
-            if b_sum == 0.0:
-                c[k] = np.nan
-                b[k] = 1e-16  # Prevent division by zero error
-            else:
-                c[k] = cl / b_sum
-                b[k] = b_sum
+    for k in prange(len(lags)):
+        cl = 0.0
+        b_sum = 0.0
+        lag_k = lags[k]
+        i_start = 0
+        for j in range(n):
+            t_yj = t_y[j]
+            yj = y[j]
+            t_low = t_yj + lag_k - six_den2
+            t_high = t_yj + lag_k + six_den2
+            if i_start < j:
+                i_start = j
+            while i_start < n and t_x[i_start] <= t_low:
+                i_start += 1
+            i = i_start
+            while i < n and t_x[i] < t_high:
+                dtlag = t_x[i] - t_yj - lag_k
+                if abs(dtlag) < six_den2:
+                    d = np.exp(dtlag**2 / den1) / den2
+                    cl += x[i] * yj * d
+                    b_sum += d
+                i += 1
+        if b_sum == 0.0:
+            c[k] = np.nan
+            b[k] = 1e-16  # Prevent division by zero error
+        else:
+            c[k] = cl / b_sum
+            b[k] = b_sum
     return c, b
 
 
@@ -541,14 +495,8 @@ def _compute_ccf_rectangle(
     y: ArrayLike,
     bin_width: float = 0.5,
 ) -> tuple[ArrayLike, ArrayLike]:
-    """Vectorized NumPy implementation of rectangular binning when Numba is disabled."""
+    """Vectorized NumPy implementation of rectangular binning for sorted timestamps."""
     n = len(t_x)
-    if n > 1 and (np.any(np.diff(t_x) < 0) or np.any(np.diff(t_y) < 0)):
-        py_fn = getattr(
-            _compute_ccf_rectangle_numba, "py_func", _compute_ccf_rectangle_numba
-        )
-        return py_fn(lags, t_x, x, t_y, y, bin_width)
-
     c = np.empty_like(lags, dtype=float)
     b = np.empty_like(lags, dtype=float)
     j_all = np.arange(n, dtype=np.intp)
@@ -609,14 +557,8 @@ def _compute_ccf_gaussian(
     y: ArrayLike,
     bin_width: float = 0.5,
 ) -> tuple[ArrayLike, ArrayLike]:
-    """Vectorized NumPy implementation of Gaussian binning when Numba is disabled."""
+    """Vectorized NumPy implementation of Gaussian binning for sorted timestamps."""
     n = len(t_x)
-    if n > 1 and (np.any(np.diff(t_x) < 0) or np.any(np.diff(t_y) < 0)):
-        py_fn = getattr(
-            _compute_ccf_gaussian_numba, "py_func", _compute_ccf_gaussian_numba
-        )
-        return py_fn(lags, t_x, x, t_y, y, bin_width)
-
     c = np.empty_like(lags, dtype=float)
     b = np.empty_like(lags, dtype=float)
     j_all = np.arange(n, dtype=np.intp)
