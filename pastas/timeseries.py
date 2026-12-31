@@ -752,6 +752,21 @@ class ObservationSeries(TimeSeries):
     ) -> None:
         super().__init__(series=series, name=name, settings=settings, metadata=metadata)
 
+    @property
+    def series_original(self) -> Series:
+        """Original series."""
+        return self._series_original
+
+    @series_original.setter
+    def series_original(self, series: Series) -> None:
+        """Set a new freq_original for the TimeSeries."""
+        validate_oseries(series)
+        self._series_original = series.copy()
+        self.freq_original = pd.infer_freq(self._series_original.index)
+        self.settings["tmin"] = series.index.min()  # reset tmin
+        self.settings["tmax"] = series.index.max()  # reset tmax
+        self.update_series(force_update=True, **self.settings)
+
     def update_series(self, force_update: bool = False, **kwargs) -> None:
         """Update the series with new options.
 
